@@ -1,0 +1,146 @@
+import AppKit
+import HiDPICore
+
+enum PanelAction {
+  case select(AirMode), add(DesktopSize), custom, profile(String?), chooseProfile
+  case editDefaults, draft(StartupEditor.Change), chooseDraftFile, endEditing, saveDefaults(StartupDefaults)
+  case startupInfo, awake(Bool), login(Bool), density(Bool), restore, cancelWaiting, quit, refresh
+
+  var menuSymbol: String? {
+    switch self {
+    case .editDefaults: return "slider.horizontal.3"
+    case .refresh: return "arrow.clockwise"
+    case .select: return "display"
+    case .restore: return "arrow.uturn.backward"
+    case .startupInfo: return "info.circle"
+    case .cancelWaiting: return "xmark.circle"
+    case .quit: return "power"
+    default: return nil
+    }
+  }
+}
+
+enum Picker { case resolution, rate, profile, more }
+
+struct Option {
+  static let defaultMark = "  默认"
+  let title: String
+  let isDefault: Bool
+  let action: PanelAction?
+  let checked: Bool
+  let detail: String?
+  let tip: String?
+
+  init(_ title: String, _ action: PanelAction?, checked: Bool = false, isDefault: Bool = false,
+       detail: String? = nil, tip: String? = nil) {
+    self.title = title + (isDefault ? Self.defaultMark : "")
+    self.isDefault = isDefault
+    self.action = action
+    self.checked = checked
+    self.detail = detail
+    self.tip = tip
+  }
+  static let divider = Option("", nil)
+}
+
+/// Keep a few values for the open panel. CoreGraphics handles and profile
+/// lists belong to individual menus, never to the resident application.
+@MainActor struct PanelModel {
+  struct Screen {
+    let name: String
+    let identity: DisplayIdentity
+    let current: AirMode
+    let profile: DisplayColor?
+
+    func freshCatalog() -> DisplayCatalog? {
+      guard let catalog = DisplayCatalog(identity), catalog.current == current else { return nil }
+      return catalog
+    }
+    var saved: StartupDefaults? {
+      guard identity.supportsStartup else { return nil }
+      return try? identity.startupStore.load()
+    }
+    var profileName: String { profile?.displayName ?? "读取失败" }
+  }
+  let display: Screen?
+  var awake: Bool
+  var login: Bool
+  let pending: DesktopSize?
+  var startupNote: String? = nil
+
+  func choices(_ picker: Picker) -> [Option] {
+    if picker == .more {
+      var rows: [Option] = []
+      if let d = display, d.identity.supportsStartup {
+        rows.append(Option("默认设置", .editDefaults, tip: d.saved?.summary))
+        if let startupNote { rows.append(Option("启动时未完全应用，查看原因…", .startupInfo, tip: startupNote)) }
+        rows.append(.divider)
+      }
+      rows.append(Option("重新检测显示器", .refresh))
+      if let d = display, d.current.size != AirProfile.recommended || !d.current.hiDPI,
+         let home = d.freshCatalog()?.choices(AirProfile.recommended).first {
+        rows.append(Option("切回 1920×1080 HiDPI", .select(home)))
+      }
+      if let size = pending { rows.append(Option("取消等待 \(size)", .cancelWaiting)) }
+      if let d = display, let store = try? d.identity.overrideStore(), store.hasBackup {
+        rows.append(Option("还原添加前的配置…", .restore))
+      }
+    return rows + [.divider, Option("退出 HiDPI", .quit)]
+    }
+    guard let d = display else { return [] }
+    let stale = [Option("显示状态已变化，请重新检测", .refresh)]
+    let saved = d.saved
+    if picker == .profile {
+      guard d.identity.available, DisplayCatalog.read(d.identity.id) == d.current else { return stale }
+      guard let active = ColorProfileCatalog.current(displayID: d.identity.id) else {
+        return [Option("无法读取颜色，重新检测", .refresh)]
+      }
+      guard active == d.profile else { return [Option("颜色已变化，重新检测", .refresh)] }
+      let rows = active.choices(screenName: d.name, available: ColorProfileCatalog.available)
+      return rows.map { row in
+        let match = saved?.color == (row.path.map(StartupColor.file) ?? .system)
+        return Option(row.name, .profile(row.path), checked: row.checked, isDefault: match,
+                      tip: row.path == nil ? "恢复显示器的默认颜色" : nil)
+      } + [.divider, Option("选取其他描述文件…", .chooseProfile)]
+    }
+    guard let c = d.freshCatalog(), c.contains(d.current) else { return stale }
+    if picker == .rate {
+      return AirProfile.ratesForMenu(c.choices(d.current.size, hiDPI: d.current.hiDPI)).map {
+        let match = saved?.size == $0.size && saved?.hiDPI == $0.hiDPI && saved?.milliHz == $0.milliHz
+        return Option($0.rateText, .select($0), checked: $0.sameRendering(as: d.current), isDefault: match)
+      }
+    }
+    let allowCustom = (try? d.identity.overrideStore()) != nil
+    var rows = AirProfile.commonSizes.map { size in
+      let mode = c.quickMode(size)
+      let kind = c.availability(of: mode)
+      let current = size == d.current.size
+      // This picker changes desktop size. Reselecting the checked 1× row must
+      // not implicitly enable 2×. The adjacent label describes availability.
+      let target = current ? d.current : mode
+      let action = target.map(PanelAction.select) ?? (allowCustom ? .add(size) : nil)
+      let tip = kind.detail + (mode.map { "\n渲染 \($0.pixels) · \($0.rateText)" } ?? "")
+      let hint = current && !d.current.hiDPI ? "当前为 1×。请使用“启用 HiDPI”开关。\n" + tip : tip
+      return Option(size.description, action, checked: current, isDefault: size == saved?.size,
+                    detail: kind.rawValue, tip: hint)
+    }
+    if allowCustom { rows += [.divider, Option("自定义 HiDPI…", .custom)] }
+    return rows
+  }
+
+  func inspect() {
+    if let d = display {
+      print(d.name, d.current.title)
+      if let saved = d.saved { print("默认设置", saved.summary) }
+      for o in choices(.resolution) where o.detail != nil {
+        print(o.checked ? "✓" : " ", o.title, o.detail ?? "")
+      }
+      for o in choices(.rate) { print(o.checked ? "✓" : " ", o.title) }
+      for o in choices(.profile) where !o.title.isEmpty {
+        print(o.checked ? "✓" : " ", o.title)
+      }
+      print("HiDPI", d.current.hiDPI, "刷新率", d.current.rateText, "颜色描述文件", d.profileName)
+    } else { print("等待外接显示器") }
+    print("常亮", awake, "开机自启", login)
+  }
+}

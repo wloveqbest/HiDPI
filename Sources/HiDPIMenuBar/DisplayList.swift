@@ -8,7 +8,7 @@ import HiDPICore
 
 extension DisplayCatalog {
   /// 当前在线的显示器（NSScreen 顺序，主屏在前）
-  static func attachedDisplays() -> [(id: CGDirectDisplayID, name: String)] {
+  @MainActor static func attachedDisplays() -> [(id: CGDirectDisplayID, name: String)] {
     NSScreen.screens.compactMap { screen in
       guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
         return nil

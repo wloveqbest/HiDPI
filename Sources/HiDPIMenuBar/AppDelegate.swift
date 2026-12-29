@@ -1,204 +1,628 @@
-//
-//  AppDelegate.swift — 状态、生命周期与副作用
-//
-//  菜单长什么样由 MenuBuilder 决定；这里只负责：
-//  维护状态（防睡眠、自启动、颜色持久化）、响应动作、处理唤醒/换屏。
-//
-
-import Cocoa
-import Foundation
+import AppKit
 import HDShim
 import HiDPICore
 
-private let kSleepPreventionKey = "preventDisplaySleep"
+private let sleepKey = "preventDisplaySleep"
+private let pendingKey = "awaitingHiDPI.H27T22C"
+private let appName = "HiDPI"
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-  private var statusItem: NSStatusItem!
-  private var menuRouter: MenuActionRouter?
-
-  // MARK: - 生命周期
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+  private var status: NSStatusItem!
+  private var panel: NSPopover?
+  private weak var displayPanel: DisplayPanel?
+  private var busy = false { didSet { updateStatus() } }
+  private var busyTitle: String? { didSet { updateStatus() } }
+  private var refreshWork: DispatchWorkItem?
+  private var startup = StartupMode()
+  private var startupNote: String?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    if let button = statusItem.button {
-      button.image = NSImage(systemSymbolName: "display", accessibilityDescription: "HiDPI")
-      button.image?.isTemplate = true
-      button.toolTip = "HiDPI — 快速调整显示器"
+    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    updateStatus()
+    status.button?.target = self
+    status.button?.action = #selector(togglePanel)
+    restoreAwakePreference()
+    NotificationCenter.default.addObserver(self, selector: #selector(displayChanged(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayChanged(_:)),
+      name: NSWorkspace.didWakeNotification, object: nil)
+    if CommandLine.arguments.dropFirst().first == "--preserve-current" {
+      // An in-place update must not behave like a new login.
+      startup.finish()
+      if CommandLine.arguments.contains("--remember-current") { seedStartup() }
+    } else {
+      scheduleDetection()
     }
-
-    let menu = NSMenu()
-    menu.delegate = self
-    menu.autoenablesItems = false
-    statusItem.menu = menu
-    rebuildMenu()
-
-    if UserDefaults.standard.bool(forKey: kSleepPreventionKey) {
-      _ = hd_prevent_sleep(1)
-    }
-    restoreColorProfile()
-
-    NSWorkspace.shared.notificationCenter.addObserver(
-      self, selector: #selector(didWake),
-      name: NSWorkspace.didWakeNotification, object: nil
-    )
-
-    if ProcessInfo.processInfo.environment["HIDPI_DUMP_MENU"] == "1" {
-      dump(menu: menu, depth: 0)
-      exit(0)
-    }
+    do { try LaunchAtLogin.reconcile() }
+    catch { message("开机自启未设置", error.localizedDescription) }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    refreshWork?.cancel()
     _ = hd_prevent_sleep(0)
   }
 
-  /// 只在打开前构建一次；悬停子菜单时不重建，避免跳动
-  func menuWillOpen(_ menu: NSMenu) {
-    rebuildMenu()
+  private func restoreAwakePreference() {
+    // A temporary IOPM error must not erase the user's choice. The panel
+    // always shows the real assertion, and wake gives us another chance.
+    if UserDefaults.standard.bool(forKey: sleepKey), hd_sleep_prevented() == 0 {
+      _ = hd_prevent_sleep(1)
+    }
   }
 
-  // MARK: - 菜单
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    showPanel()
+    return true
+  }
 
-  private func rebuildMenu() {
-    guard let menu = statusItem.menu else { return }
-    menu.removeAllItems()
+  @objc private func displayChanged(_ note: Notification) {
+    if note.name == NSWorkspace.didWakeNotification { restoreAwakePreference() }
+    if let panel, panel.isShown { panel.close() }
+    scheduleDetection()
+  }
 
-    let router = MenuActionRouter()
-    menuRouter = router
+  private var canDetect: Bool {
+    startup.canDetect(hasPending: pending?.serial != nil, panelOpen: panel != nil,
+                      busy: busy || NSApp.modalWindow != nil)
+  }
 
-    let displays = DisplayCatalog.attachedDisplays().map { display -> MenuDisplay in
-      let current = DisplayCatalog.current(displayID: display.id)
-      return MenuDisplay(
-        id: display.id,
-        name: display.name,
-        modeText: DisplayCatalog.describe(current),
-        refresh: current.map { Int($0.refresh.rounded()) } ?? 0
-      )
-    }
+  private func scheduleDetection() {
+    refreshWork?.cancel()
+    refreshWork = nil
+    guard canDetect else { return }
+    let work = DispatchWorkItem { [weak self] in self?.displayReady() }
+    refreshWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+  }
 
-    let state = MenuState(
-      displays: displays,
-      clamshellText: DisplayCatalog.clamshellText(),
-      sleepPreventionOn: hd_sleep_prevented() == 1,
-      launchAtLoginOn: LaunchAtLogin.isEnabled()
-    )
-
-    let items = MenuBuilder.build(
-      state: state,
-      router: router,
-      onSelectMode: { [weak self] displayID, index in
-        self?.selectMode(displayID: displayID, index: index)
-      },
-      onToggleHiDPI: { [weak self] displayID in
-        self?.toggleHiDPI(displayID: displayID)
-      },
-      onApplyProfile: { [weak self] displayID, path in
-        self?.applyProfile(displayID: displayID, path: path)
-      },
-      onToggleSleepPrevention: { [weak self] in
-        self?.toggleSleepPrevention()
-      },
-      onToggleLaunchAtLogin: { [weak self] in
-        self?.toggleLaunchAtLogin()
+  private var pending: PendingActivation? {
+    get { PendingActivation.read(UserDefaults.standard.data(forKey: pendingKey)) }
+    set {
+      if let newValue, let data = try? JSONEncoder().encode(newValue) {
+        UserDefaults.standard.set(data, forKey: pendingKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: pendingKey)
       }
-    )
-
-    for item in items {
-      menu.addItem(item)
     }
   }
 
-  private func dump(menu: NSMenu, depth: Int) {
-    let indent = String(repeating: "  ", count: depth)
-    for item in menu.items {
-      if item.isSeparatorItem {
-        print("\(indent)---")
-        continue
+  // Apply once, even if the monitor first becomes available after login.
+  // Later wake/replug events must not undo a mode chosen manually.
+  private func displayReady() {
+    refreshWork = nil
+    guard canDetect, let (_, screen) = external(),
+          screen.isTarget, CGDisplayRotation(screen.id) == 0 else { return }
+    guard let catalog = DisplayCatalog(screen), catalog.listsCurrentRendering else {
+      if !startup.isFinished {
+        if startup.unavailable() == .retry { scheduleDetection() }
+        else { startupNote = "登录时无法读取显示模式，已保留当前画面。"; updateStatus() }
       }
-      let mark = item.state == .on ? "[x] " : (item.isEnabled ? "" : "(disabled) ")
-      print("\(indent)\(mark)\(item.title)")
-      if let sub = item.submenu { dump(menu: sub, depth: depth + 1) }
-    }
-  }
-
-  // MARK: - 动作
-
-  private func selectMode(displayID: CGDirectDisplayID, index: Int) {
-    if hd_display_set_mode(displayID, Int32(index)) != 0 {
-      notify(title: "切换失败", text: "系统拒绝了这次模式切换。")
-    }
-  }
-
-  private func toggleHiDPI(displayID: CGDirectDisplayID) {
-    guard let current = DisplayCatalog.current(displayID: displayID) else { return }
-    let target = DisplayCatalog.deduped(displayID: displayID).first {
-      $0.width == current.width && $0.height == current.height && $0.hiDPI != current.hiDPI
-    }
-    guard let target else {
-      let density = current.hiDPI ? "HiDPI" : "LoDPI"
-      notify(title: "没有对应的档位", text: "\(current.width)×\(current.height) 只有 \(density) 一种密度。")
       return
     }
-    _ = hd_display_set_mode(displayID, Int32(target.index))
-  }
-
-  private func applyProfile(displayID: CGDirectDisplayID, path: String?) {
-    let result = path.map { hd_apply_color_profile(displayID, $0) }
-      ?? hd_apply_color_profile(displayID, nil)
-    if result != 0 {
-      let reason: String
-      switch result {
-      case -5: reason = "该文件不是显示器类 RGB profile，系统会直接拒绝。"
-      case -2: reason = "ColorSync 拒绝了该描述文件。"
-      case -1: reason = "无法获取显示器标识。"
-      default: reason = "错误码 \(result)"
+    if let request = pending, request.matches(serial: screen.serial),
+       let target = catalog.choices(request.size).first, catalog.contains(catalog.current) {
+      pending = nil
+      if !target.sameRendering(as: catalog.current) {
+        preview(catalog, target)
+        return
       }
-      notify(title: "应用失败", text: reason)
+      // If the requested mode is already active, never switch away on login.
+      startup.finish()
       return
     }
-    UserDefaults.standard.set(path ?? "", forKey: "profile-\(displayID)")
-  }
-
-  private func toggleSleepPrevention() {
-    let enabled = !UserDefaults.standard.bool(forKey: kSleepPreventionKey)
-    UserDefaults.standard.set(enabled, forKey: kSleepPreventionKey)
-    if hd_prevent_sleep(enabled ? 1 : 0) != 0 {
-      UserDefaults.standard.set(false, forKey: kSleepPreventionKey)
-      notify(title: "设置失败", text: "无法创建防睡眠断言。")
+    guard !startup.isFinished else { return }
+    do {
+      let saved = try screen.startupStore.load()
+      let target: AirMode
+      switch startup.observe(catalog.modes, current: catalog.current, defaults: saved) {
+      case .retry: scheduleDetection(); return
+      case .done:
+        // A pending request can cause another notification later. Apply the
+        // saved color only on this first startup pass, even when mode matches.
+        target = catalog.current
+        if saved.target(in: catalog.modes, current: catalog.current) == nil {
+          startupNote = "默认模式不可用，已保留当前分辨率和刷新率。可在“…” → “默认设置”中更改。"
+        }
+      case .apply(let mode):
+        target = mode
+        try catalog.switchTo(target, keepForSession: true, expecting: catalog.current)
+      }
+      busy = true
+      Task { @MainActor in
+        defer { busy = false; scheduleDetection() }
+        do {
+          try await DisplayHelper.verifyMode(screen, expected: target)
+          try await applyColor(saved.color, screen: screen, expected: target)
+        } catch {
+          startupNote = "默认设置未完全生效。\(error.localizedDescription)"
+        }
+      }
+    } catch {
+      startup.finish()
+      startupNote = error.localizedDescription
+      updateStatus()
     }
   }
 
-  // MARK: - 唤醒 / 屏幕变化
+  // One-time upgrade from 1.6. Capture only an actual, already active 1080p
+  // HiDPI setup. A later upgrade must never replace a saved user preference.
+  private func seedStartup() {
+    guard let (_, screen) = external(), screen.supportsStartup, !screen.startupStore.hasSaved,
+          let catalog = DisplayCatalog(screen), catalog.current.size == AirProfile.recommended,
+          catalog.current.hiDPI, catalog.contains(catalog.current),
+          let color = ColorProfileCatalog.current(displayID: screen.id) else { return }
+    do { try screen.startupStore.save(StartupDefaults(current: catalog.current, profile: color)) }
+    catch { message("无法初始化默认设置", error.localizedDescription) }
+  }
 
-  @objc private func didWake() {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-      self?.restoreColorProfile()
+  private func saveDefaults(_ display: PanelModel.Screen, draft: StartupDefaults, source: DisplayPanel) {
+    let screen = display.identity
+    guard source.editor?.draft == draft else { return }
+    let store = screen.startupStore
+    busy = true
+    source.setSaving(true)
+    startup.finish()
+    Task { @MainActor in
+      defer { busyTitle = nil; busy = false; scheduleDetection() }
+      do {
+        guard screen.supportsStartup, let fresh = display.freshCatalog(),
+              let target = draft.target(in: fresh.modes, current: fresh.current) else {
+          throw DisplayFailure("外屏或支持的档位已变化，请重新选择。")
+        }
+        if case .file(let path) = draft.color, !ColorProfileCatalog.verified(path) {
+          throw DisplayFailure("颜色文件不可用，请重新选择。")
+        }
+        let needsPreview = !target.sameRendering(as: fresh.current)
+        if needsPreview {
+          // Only a real video mode change needs the independent safety dialog.
+          panel?.close()
+          let request = PreviewRequest(fresh, target: target, forStartup: true)
+          guard try await DisplayHelper.preview(request) else { return }
+        } else {
+          try await DisplayHelper.verifyMode(screen, expected: target)
+        }
+        // A preview can change ColorSync's factory profile. Without one,
+        // protect an external edit made while the draft was being entered.
+        try await applyColor(draft.color, screen: screen, expected: target,
+                             manualSelection: needsPreview ? nil : display)
+        guard screen.supportsStartup, let live = DisplayCatalog.read(screen.id),
+              live.sameRendering(as: target) else {
+          throw DisplayFailure("外屏状态已变化，无法保存。")
+        }
+        try store.save(draft)
+        startupNote = nil
+        if displayPanel === source, panel?.isShown == true {
+          let updated = snapshot()
+          if updated.display?.identity == screen { source.finishEditing(updated: updated) }
+          else { panel?.close() }
+        }
+      } catch {
+        message("无法保存默认设置", "\(error.localizedDescription)\n原默认值未变。请核对当前画面和颜色，已确认的模式可能保留至注销。")
+      }
     }
   }
 
-  private func restoreColorProfile() {
-    let defaults = UserDefaults.standard
-    for display in DisplayCatalog.attachedDisplays() {
-      guard let profile = defaults.string(forKey: "profile-\(display.id)"), !profile.isEmpty else { continue }
+  private func external() -> (String, DisplayIdentity)? {
+    var first: (String, DisplayIdentity)?
+    for display in DisplayCatalog.attachedDisplays() where CGDisplayIsBuiltin(display.id) == 0 {
+      let identity = DisplayIdentity(display.id)
+      if identity.isTarget { return (display.name, identity) }
+      if first == nil { first = (display.name, identity) }
+    }
+    return first
+  }
 
-      var currentPointer = hd_current_color_profile(display.id)
-      let current = currentPointer.map { String(cString: $0) }
-      if let currentPointer { free(currentPointer) }
-      guard current != profile else { continue }
+  // MARK: Single-screen controls
 
-      _ = hd_apply_color_profile(display.id, profile)
+  private func updateStatus() {
+    guard let button = status?.button else { return }
+    let symbol = busy ? "hourglass" : "display"
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: appName)
+    button.toolTip = busy ? busyTitle ?? "正在处理显示设置…" : (startupNote ?? appName)
+  }
+
+  func snapshot() -> PanelModel {
+    var screen: PanelModel.Screen?
+    if let (name, identity) = external(), identity.available,
+       let current = DisplayCatalog.read(identity.id) {
+      screen = PanelModel.Screen(name: name, identity: identity, current: current,
+        profile: ColorProfileCatalog.current(displayID: identity.id))
+    }
+    return PanelModel(display: screen,
+               awake: status == nil ? UserDefaults.standard.bool(forKey: sleepKey) : hd_sleep_prevented() == 1,
+               login: LaunchAtLogin.isEnabled(), pending: pending?.size, startupNote: startupNote)
+  }
+
+  @objc private func togglePanel() {
+    if let panel, panel.isShown { panel.close() } else { showPanel() }
+  }
+
+  func popoverDidClose(_ note: Notification) {
+    guard let old = note.object as? NSPopover, old === panel else { return }
+    displayPanel = nil
+    old.contentViewController = nil
+    panel = nil
+    scheduleDetection()
+  }
+
+  private func showPanel() {
+    guard !busy, let anchor = status?.button else { return }
+    if panel?.isShown == true { return }
+    refreshWork?.cancel()
+    refreshWork = nil
+    let panel = NSPopover()
+    panel.behavior = .transient
+    panel.animates = false
+    panel.delegate = self
+    self.panel = panel
+    let model = snapshot()
+    let content = DisplayPanel(model: model) { [weak self, weak panel] action in
+      guard let self, let panel, self.panel === panel, panel.isShown,
+            let view = self.displayPanel else { return }
+      self.handle(action, snapshot: view.model)
+    }
+    displayPanel = content
+    let controller = NSViewController()
+    // A custom low resolution can be shorter than the whole panel. Keep the
+    // default mode and the exit controls reachable even on that desktop.
+    let available = max(120, (anchor.window?.screen?.visibleFrame.height ?? 700) - 48)
+    if available < content.frame.height {
+      let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: content.frame.width, height: available))
+      scroll.hasVerticalScroller = true
+      scroll.autohidesScrollers = true
+      scroll.scrollerStyle = .overlay
+      scroll.documentView = content
+      scroll.contentView.scroll(to: .zero)
+      controller.view = scroll
+    } else {
+      controller.view = content
+    }
+    panel.contentViewController = controller
+    panel.contentSize = controller.view.frame.size
+    panel.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    panel.contentViewController?.view.window?.makeKey()
+  }
+
+  private func handle(_ action: PanelAction, snapshot: PanelModel) {
+    guard !busy else { return }
+    switch action {
+    case .endEditing: return
+    case .chooseDraftFile:
+      guard let panel, let view = displayPanel, let editing = view.editor,
+            let screen = snapshot.display?.identity, screen.supportsStartup else { return }
+      // An intentional system file picker temporarily owns keyboard focus.
+      let behavior = panel.behavior
+      panel.behavior = .applicationDefined
+      defer {
+        if self.panel === panel {
+          panel.behavior = behavior
+          panel.contentViewController?.view.window?.makeKey()
+        }
+        // A display event may have closed the popover during the modal loop.
+        scheduleDetection()
+      }
+      if let path = chooseColorFile(for: screen, prompt: "选取"),
+         self.panel === panel, view.editor === editing, screen.supportsStartup {
+        view.chooseFile(path)
+      }
+      return
+    case .saveDefaults(let draft):
+      guard let view = displayPanel, let display = snapshot.display, display.identity.supportsStartup else {
+        message("显示状态已变化", "默认设置未更改，请重新打开面板。")
+        return
+      }
+      saveDefaults(display, draft: draft, source: view)
+      return
+    case .editDefaults, .draft: return
+    case .awake(let enabled):
+      if hd_prevent_sleep(enabled ? 1 : 0) == 0 {
+        UserDefaults.standard.set(enabled, forKey: sleepKey)
+      } else { message("无法修改常亮设置", "请检查系统电源设置。") }
+      return
+    case .login(let enabled):
+      do { try LaunchAtLogin.setEnabled(enabled) }
+      catch { message("无法修改开机自启", error.localizedDescription) }
+      return
+    case .select(let target) where snapshot.display?.current.sameRendering(as: target) == true:
+      startup.finish()
+      return
+    default: break
+    }
+    panel?.close()
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.busy else { return }
+      // A modal picker may outlive the scheduled login attempt. Resume
+      // detection only when this action and any subsequent helper are done.
+      self.refreshWork?.cancel()
+      defer { self.scheduleDetection() }
+      switch action {
+      case .quit: NSApp.terminate(nil); return
+      case .refresh: self.showPanel(); return
+      case .startupInfo: self.message("默认设置", snapshot.startupNote ?? "请重新核对当前画面。"); return
+      case .cancelWaiting: self.pending = nil; return
+      default: break
+      }
+      guard let d = snapshot.display else { return }
+      switch action {
+      case .profile(let path): self.profile(d, path: path); return
+      case .chooseProfile: self.chooseProfile(d); return
+      default: break
+      }
+      guard let fresh = d.freshCatalog() else {
+        self.message("显示状态已变化", "请重新打开菜单栏面板。")
+        return
+      }
+      switch action {
+      case .select(let target):
+        guard fresh.contains(target) else {
+          self.message("该档位已不可用", "请重新选择分辨率或刷新率。")
+          return
+        }
+        self.preview(fresh, target)
+      case .custom: self.customSize(fresh)
+      case .add(let size): self.enableHiDPI(fresh, size: size)
+      case .density(true): self.enableHiDPI(fresh, size: fresh.current.size)
+      case .density(false):
+        if let normal = fresh.choices(fresh.current.size, hiDPI: false).first {
+          self.preview(fresh, normal)
+        } else { self.message("此分辨率仅支持 HiDPI", "请先选择支持普通模式的分辨率，例如 1920×1080。") }
+      case .restore: self.restore(fresh)
+      default: break
+      }
     }
   }
 
-  private func toggleLaunchAtLogin() {
-    LaunchAtLogin.setEnabled(!LaunchAtLogin.isEnabled())
-  }
-
-  private func notify(title: String, text: String) {
+  // MARK: Enable a missing HiDPI mode
+  private func customSize(_ catalog: DisplayCatalog) {
     let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = text
+    alert.alertStyle = .informational
+    alert.messageText = "自定义 HiDPI"
+    alert.informativeText = "输入桌面分辨率，例如 2240×1260。\n已有的 HiDPI 模式可直接预览。"
+    let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 232, height: 24))
+    input.alignment = .center
+    input.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+    input.setAccessibilityLabel("桌面分辨率，宽乘高")
+    input.placeholderString = "宽 × 高"
+    input.stringValue = catalog.current.size.description
+    alert.accessoryView = input
+    alert.addButton(withTitle: "继续")
+    alert.addButton(withTitle: "取消")
+    alert.window.initialFirstResponder = input
+    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     NSApp.activate(ignoringOtherApps: true)
-    alert.runModal()
+    catalog.screen.center(alert.window)
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let parts = input.stringValue.lowercased().components(separatedBy: CharacterSet(charactersIn: "x×*"))
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+    guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 else {
+      message("分辨率格式有误", "请输入宽度和高度，例如 1920×1080。")
+      return
+    }
+    guard let fresh = DisplayCatalog(catalog.screen), fresh.current == catalog.current else {
+      message("显示状态已变化", "请重新选择分辨率。")
+      return
+    }
+    enableHiDPI(fresh, size: DesktopSize(w, h))
+  }
+
+  private func enableHiDPI(_ catalog: DisplayCatalog, size: DesktopSize) {
+    guard !busy else { return }
+    switch AirProfile.hiDPIAction(in: catalog.modes, size: size, current: catalog.current) {
+    case .available(let mode):
+      if mode.sameRendering(as: catalog.current) { message("HiDPI 已启用", mode.title) }
+      else { preview(catalog, mode) }
+    case .request(let requested):
+      busy = true
+      Task { await requestMode(catalog, size: requested) }
+    case .unsupported:
+      message("分辨率超出范围", "H27T22C 支持添加的宽度为 640–2560，高度为 360–1440。")
+    }
+  }
+
+  private func requestMode(_ catalog: DisplayCatalog, size: DesktopSize) async {
+    var startingActivation = false
+    defer {
+      if !startingActivation { busy = false; scheduleDetection() }
+    }
+    do {
+      let store = try catalog.screen.overrideStore()
+      let plan = try store.plan(sizes: [(size.width, size.height)])
+      let request = ActivationRequest(catalog, size: size)
+      var blocker: String?
+      do { try await ActivationFlow.preflight(request) }
+      catch { blocker = error.localizedDescription }
+
+      let dialog = NSAlert()
+      dialog.messageText = "为 H27T22C 启用 HiDPI 吗？"
+      let change = plan.added.isEmpty ? "此分辨率已添加，无需重复写入。"
+        : "管理员授权后将备份并更新同型号显示器的配置。"
+      let note = blocker.map { "无法立即激活。\($0)" } ??
+        "请先保存工作。立即激活会短暂断开唯一可见的外屏，可能黑屏或休眠。若画面未恢复，请重新插拔视频线。"
+      dialog.informativeText = """
+        桌面 \(size)  ·  渲染 \(size.doubled)
+        \(change)
+
+        \(note)
+
+        新模式可用后预览 15 秒。取消预览只恢复画面。激活失败会尝试撤销本次新增，可能需再次授权。
+        """
+      dialog.addButton(withTitle: "取消")
+      if blocker == nil { dialog.addButton(withTitle: "立即激活（实验）") }
+      dialog.addButton(withTitle: plan.added.isEmpty ? "等待手动重连" : "仅添加，稍后重连")
+      NSApp.activate(ignoringOtherApps: true)
+      dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+      catalog.screen.center(dialog.window)
+      let choice = dialog.runModal()
+      guard choice == .alertSecondButtonReturn || choice == .alertThirdButtonReturn else { return }
+      guard let live = DisplayCatalog(catalog.screen), live.current == catalog.current,
+            live.choices(size).isEmpty else { throw DisplayFailure("显示状态已变化，请重新打开菜单。") }
+      _ = try catalog.screen.overrideStore()
+      if blocker != nil || choice == .alertThirdButtonReturn {
+        try store.install(plan)
+        startup.finish()
+        pending = PendingActivation(size: size, serial: catalog.screen.serial)
+        message("正在等待 \(size) HiDPI", "请重新连接外屏或重启 Mac。系统提供 2× 模式后会自动预览。可在右上角“…”中取消等待。")
+        return
+      }
+
+      try request.checkEligibility(requireInstalled: false)
+      let changeSet = ActivationFlow.Change(store: store, receipt: try store.installWithRollback(plan))
+      pending = nil
+      startup.finish()
+      startingActivation = true
+      busyTitle = "正在激活 \(size) HiDPI…"
+      Task { @MainActor [self] in
+        do {
+          let (fresh, target) = try await ActivationFlow.activate(request)
+          busy = false
+          busyTitle = nil
+          preview(fresh, target, change: changeSet)
+        } catch {
+          busyTitle = "正在核对并恢复配置…"
+          let note = changeSet.undoNote()
+          message("未能激活 \(size) HiDPI", "\(error.localizedDescription)\n\n\(note)")
+          busyTitle = nil
+          busy = false
+        }
+      }
+    } catch { message("无法添加 HiDPI", error.localizedDescription) }
+  }
+
+  private func restore(_ catalog: DisplayCatalog) {
+    busy = true
+    defer { busy = false }
+    do {
+      let store = try catalog.screen.overrideStore()
+      guard confirm("还原首次添加前的配置？",
+                    "请先切回原有档位，确认默认设置不依赖新增档位。还原将移除本应用为所有 H27T22C 添加的档位，重连后生效。", "还原配置") else { return }
+      guard let fresh = DisplayCatalog(catalog.screen), fresh.current == catalog.current,
+            fresh.contains(fresh.current) else {
+        throw DisplayFailure("显示状态已变化，已停止还原。请重新检测显示器。")
+      }
+      _ = try catalog.screen.overrideStore()
+      try store.restore()
+      pending = nil
+      message("原配置已还原", "保存工作后，手动重连显示器或重启 Mac 即可生效。")
+    } catch { message("还原未完成", error.localizedDescription) }
+  }
+
+  private func chooseProfile(_ display: PanelModel.Screen) {
+    guard display.identity.available else { message("显示器已变化", "请重新打开面板。"); return }
+    guard let path = chooseColorFile(for: display.identity, prompt: "应用") else { return }
+    profile(display, path: path)
+  }
+
+  private func profile(_ display: PanelModel.Screen, path: String?) {
+    startup.finish()
+    busyTitle = "正在核对显示器颜色…"
+    busy = true
+    Task { @MainActor in
+      defer { busyTitle = nil; busy = false; scheduleDetection() }
+      do {
+        try await applyColor(path.map(StartupColor.file) ?? .system, screen: display.identity,
+                             expected: display.current, manualSelection: display)
+      }
+      catch { message("无法更改颜色描述文件", error.localizedDescription) }
+    }
+  }
+
+  // Never switch profiles based on cached ColorSync data, or write during a
+  // transient mode change. A matching system selection is a true no-op.
+  private func applyColor(_ color: StartupColor, screen: DisplayIdentity, expected: AirMode,
+                          manualSelection: PanelModel.Screen? = nil) async throws {
+    let path: String?
+    switch color {
+    case .unchanged: return
+    case .system: path = nil
+    case .file(let file):
+      guard ["icc", "icm"].contains((file as NSString).pathExtension.lowercased()),
+            ColorProfileCatalog.available(file) else {
+        throw DisplayFailure("请检查 RGB 显示器 ICC 或 ICM 文件是否仍在原位置。")
+      }
+      path = file
+    }
+    func ready() -> Bool {
+      guard screen.available, let actual = DisplayCatalog.read(screen.id) else { return false }
+      if manualSelection != nil { return actual == expected }
+      return screen.isTarget && CGDisplayRotation(screen.id) == 0 && actual.sameRendering(as: expected)
+    }
+    if let manualSelection, manualSelection.profile == nil {
+      throw DisplayFailure("无法核实原来的颜色设置，请重新检测显示器。")
+    }
+    var before: DisplayColor?
+    for delay in [0, 150, 300, 600] {
+      if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) }
+      guard ready() else { break }
+      before = ColorProfileCatalog.current(displayID: screen.id)
+      if let before, path != nil || before.factory != nil { break }
+    }
+    guard let before, ready() else { throw DisplayFailure("显示模式或颜色状态已变化，请重新选择。") }
+    let target: String?
+    switch before.update(to: path, expecting: manualSelection?.profile) {
+    case .unchanged: return
+    case .stale:
+      throw DisplayFailure("颜色设置已在其他位置更改，请重新选择。")
+    case .missingFactory:
+      throw DisplayFailure("暂时无法读取系统默认颜色，已保留当前设置。请重新检测显示器。")
+    case .apply(let value): target = value
+    }
+    let result = ColorProfileCatalog.apply(displayID: screen.id, path: target)
+    guard result == 0 else {
+      throw DisplayFailure(result == -5 ? "文件不可读或不是有效的 RGB 显示器文件。" : "请检查显示器连接和描述文件。")
+    }
+    for delay in [100, 200, 400, 600] {
+      try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+      guard ready() else { break }
+      if let live = ColorProfileCatalog.current(displayID: screen.id),
+         live.confirms(target, from: before) { return }
+    }
+    throw DisplayFailure("未能确认颜色已生效，请重新打开面板核对当前颜色。")
+  }
+
+  // MARK: Preview helper
+  private func preview(_ catalog: DisplayCatalog, _ mode: AirMode, change: ActivationFlow.Change? = nil) {
+    guard !busy, !catalog.current.sameRendering(as: mode) else { return }
+    if let panel, panel.isShown { panel.close() }
+    startup.finish()
+    let request = PreviewRequest(catalog, target: mode)
+    busy = true
+    Task { @MainActor in
+      defer { busy = false; scheduleDetection() }
+      do {
+        try await DisplayHelper.preview(request)
+      } catch let error as DisplayHelper.UnverifiedPreview {
+        // A confirmed or cancelled preview is not an activation failure.
+        let note = change?.receipt == nil ? "" : "\n已保留本次添加的显示模式。"
+        message("请核对当前画面", error.localizedDescription + note)
+      } catch {
+        let note = change.map { "\n\n" + $0.undoNote() } ?? ""
+        message("未能确认显示效果", error.localizedDescription + note)
+      }
+    }
+  }
+
+  private func confirm(_ title: String, _ details: String, _ action: String) -> Bool {
+    let dialog = NSAlert()
+    dialog.messageText = title
+    dialog.informativeText = details
+    dialog.addButton(withTitle: "取消")
+    dialog.addButton(withTitle: action)
+    NSApp.activate(ignoringOtherApps: true)
+    dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    external()?.1.center(dialog.window)
+    return dialog.runModal() == .alertSecondButtonReturn
+  }
+
+  private func message(_ title: String, _ details: String) {
+    defer { scheduleDetection() }
+    if let panel, panel.isShown { panel.close() }
+    let dialog = NSAlert()
+    dialog.messageText = title
+    dialog.informativeText = details
+    NSApp.activate(ignoringOtherApps: true)
+    dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    external()?.1.center(dialog.window)
+    dialog.runModal()
   }
 }

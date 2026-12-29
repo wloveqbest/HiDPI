@@ -1,0 +1,219 @@
+import CoreGraphics
+import Foundation
+import XCTest
+
+@testable import HiDPICore
+
+final class Catalog: XCTestCase {
+  var m: MockScreen { MockScreen.s }
+  var catalog: DisplayCatalog { DisplayCatalog(DisplayIdentity(2))! }
+  override func setUp() { MockScreen.s = MockScreen() }
+  func testHeadlessExternalMirrorMaster() throws {
+    let previous = DisplayIdentity(2)
+    m.mirror = 1
+    m.mirrorSource = 2
+    XCTAssertFalse(previous.available)
+    let screen = DisplayIdentity(2)
+    XCTAssertTrue(screen.available)
+    XCTAssertFalse(DisplayIdentity(1).available)
+    m.sinkIsBuiltin = 0
+    XCTAssertFalse(screen.available)
+    m.sinkIsBuiltin = 1
+    m.mirrorSource = 0
+    XCTAssertFalse(screen.available)
+  }
+  func testModeTable() throws {
+    let c = catalog
+    XCTAssertEqual(c.modes.map(\.modeID), [1, 2, 3, 4, 0, 10])
+    XCTAssertEqual(c.choices(DesktopSize(2048, 1152)).map(\.modeID), [2, 1, 3, 4])
+    XCTAssertEqual(c.choices(DesktopSize(2048, 1152), hiDPI: false).map(\.modeID), [10])
+    XCTAssertEqual(c.current.modeID, 0)
+    XCTAssertTrue(c.report.contains("4d67:2753"))
+    XCTAssertTrue(c.report.contains("59.94 Hz"))
+    XCTAssertTrue(c.report.contains("系统自动"))
+    m.expanded = []
+    XCTAssertEqual(catalog.modes.map(\.modeID), [0, 10])
+    m.ordinary = []
+    XCTAssertNil(DisplayCatalog(c.screen))
+  }
+  func testOverlappingListsKeepFirstHandleAndFullModeIdentity() throws {
+    let first = CGDisplayMode(42, 1920, 1080, 2, 60)
+    let fractional = CGDisplayMode(42, 1920, 1080, 2, 59.94)
+    let low = CGDisplayMode(42, 1920, 1080, 1, 60)
+    let other = CGDisplayMode(42, 1600, 900, 2, 60)
+    m.expanded = [first, fractional, low, other, first]
+    m.ordinary = [CGDisplayMode(42, 1920, 1080, 2, 60), m.original]
+    let c = catalog
+    let size = AirProfile.recommended
+    XCTAssertEqual(c.modes.count, 5)
+    XCTAssertEqual(c.choices(size).map(\.milliHz), [60000, 59940])
+    XCTAssertEqual(c.choices(size, hiDPI: false), [c.modes[2]])
+    XCTAssertEqual(c.quickMode(size), c.modes[0])
+    XCTAssertEqual(c.quickMode(DesktopSize(1600, 900)), c.modes[3])
+    XCTAssertEqual(c.availability(of: c.modes[2]), .missing)
+    XCTAssertEqual(c.availability(of: c.modes[1]), .scaled)
+    let absent = AirMode(id: 42, size: size, pixels: size.doubled, hz: 75)
+    XCTAssertFalse(c.contains(absent))
+    XCTAssertEqual(c.availability(of: absent), .missing)
+    try c.switchTo(c.modes[0], keepForSession: false, expecting: c.current)
+    XCTAssertTrue(m.current === first)
+  }
+  func testReconnectReplacesHandlesAndReevaluatesPresetRates() throws {
+    let size = DesktopSize(2048, 1152)
+    let old = catalog
+    let target = try XCTUnwrap(old.quickMode(size))
+    XCTAssertEqual(target.milliHz, 75000)
+    let replacement = CGDisplayMode(2, 2048, 1152, 2, 75)
+    m.expanded = [replacement, CGDisplayMode(1)]
+    m.current = CGDisplayMode(11, 2560, 1440, 1, 60)
+    let fresh = catalog
+    XCTAssertTrue(fresh.contains(target))
+    XCTAssertEqual(fresh.quickMode(size)?.milliHz, 60000)
+    try fresh.switchTo(target, keepForSession: false, expecting: fresh.current)
+    XCTAssertTrue(m.current === replacement)
+    m.expanded = []
+    let ordinary = catalog
+    XCTAssertFalse(ordinary.contains(target))
+    XCTAssertEqual(ordinary.availability(of: target), .missing)
+    XCTAssertEqual(ordinary.quickMode(size)?.hiDPI, false)
+  }
+  func testLargeOverlapRetainsReportOrderAndOneChoicePerRate() throws {
+    let entries = (1...1024).map { CGDisplayMode(Int32($0)) }
+    m.expanded = entries
+    m.ordinary = Array(entries.reversed()) + [m.original]
+    let c = catalog
+    XCTAssertEqual(c.modes.map(\.modeID), entries.map(\.ioDisplayModeID) + [0])
+    XCTAssertEqual(c.choices(DesktopSize(2048, 1152)), [c.modes[0]])
+    for size in AirProfile.presets {
+      XCTAssertEqual(c.quickMode(size), AirProfile.quickMode(in: c.modes, size: size, current: c.current))
+    }
+  }
+  func testIdentityAndScreenGuard() throws {
+    let s = DisplayIdentity(2)
+    XCTAssertTrue(s.available && s.isTarget)
+    XCTAssertEqual(
+      try s.overrideStore().path,
+      "/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-4d67/DisplayProductID-2753")
+    XCTAssertFalse(DisplayIdentity(0).available)
+    for mutate: (MockScreen) -> Void in [
+      { $0.builtin = 1 }, { $0.online = 0 }, { $0.active = 0 }, { $0.mirror = 1 },
+      { $0.serial = 99 }, { $0.vendor = 99 }, { $0.model = 99 },
+    ] {
+      MockScreen.s = MockScreen()
+      mutate(m)
+      XCTAssertNil(DisplayCatalog(s))
+      XCTAssertThrowsError(try s.overrideStore())
+    }
+    MockScreen.s = MockScreen()
+    m.rotation = 90
+    XCTAssertThrowsError(try s.overrideStore())
+    m.model = 0xffff
+    m.rotation = 0
+    XCTAssertFalse(DisplayIdentity(2).isTarget)
+    XCTAssertThrowsError(try DisplayIdentity(2).overrideStore())
+    m.current = nil
+    XCTAssertNil(DisplayCatalog(DisplayIdentity(2)))
+  }
+  func testRequestRoundTrip() throws {
+    let c = catalog
+    let req = PreviewRequest(c, target: c.modes[1])
+    let decoded = try JSONDecoder().decode(PreviewRequest.self, from: JSONEncoder().encode(req))
+    XCTAssertEqual(decoded.initial, c.current)
+    XCTAssertEqual(decoded.screen, c.screen)
+    XCTAssertEqual(decoded.target, c.modes[1])
+    m.serial = 24
+    XCTAssertFalse(decoded.screen.available)
+  }
+  func testPreviewRequiresBothModesInSameFreshCatalog() throws {
+    let initial = catalog
+    let request = PreviewRequest(initial, target: initial.modes[1])
+    XCTAssertTrue(request.canStart(in: initial))
+    XCTAssertFalse(PreviewRequest(initial, target: initial.current).canStart(in: initial))
+    m.expanded = m.expanded.filter { $0 !== m.original }
+    m.ordinary = []
+    XCTAssertEqual(catalog.current, initial.current)
+    XCTAssertFalse(request.canStart(in: catalog))
+    m.ordinary = [m.original]
+    m.expanded.removeAll { $0.ioDisplayModeID == request.target.modeID }
+    XCTAssertFalse(request.canStart(in: catalog))
+    XCTAssertTrue(m.logs.isEmpty)
+  }
+  func testLoginWaitsForARecoverableDesktop() throws {
+    let before = catalog.current
+    m.expanded = [CGDisplayMode(3, 1920, 1080, 2, 75)]
+    m.ordinary = []
+    XCTAssertFalse(catalog.listsCurrentRendering)
+    m.ordinary = [CGDisplayMode(88, 2560, 1440, 1, 60)]
+    XCTAssertFalse(catalog.listsCurrentRendering)
+    m.ordinary = [CGDisplayMode(88, 2560, 1440, 1, 75)]
+    let fresh = catalog
+    XCTAssertTrue(fresh.listsCurrentRendering)
+    XCTAssertFalse(fresh.contains(before))
+    XCTAssertFalse(PreviewRequest(fresh, target: fresh.modes[0]).canStart(in: fresh))
+    XCTAssertTrue(m.logs.isEmpty)
+  }
+  func testNoWriteIfStale() throws {
+    let c = catalog
+    let mode = c.modes[1]
+    for mutate: (MockScreen) -> Void in [
+      { $0.online = 0 }, { $0.serial = 0 }, { $0.current = $0.expanded.first },
+      { $0.current = nil }, { $0.current = CGDisplayMode(100, 2560, 1440, 1, 75) },
+      { $0.current = CGDisplayMode(0, 2560, 1440, 1, 60) },
+    ] {
+      MockScreen.s = MockScreen()
+      mutate(m)
+      XCTAssertThrowsError(try c.switchTo(mode, keepForSession: false, expecting: c.current))
+      XCTAssertTrue(m.logs.isEmpty)
+    }
+    MockScreen.s = MockScreen()
+    let invalid = AirMode(id: 2, size: mode.size, pixels: mode.pixels, hz: 144)
+    XCTAssertThrowsError(try c.switchTo(invalid, keepForSession: true, expecting: c.current))
+    XCTAssertTrue(m.logs.isEmpty)
+  }
+  func testNoBadHandleAfterRefresh() throws {
+    let c = catalog
+    let target = c.modes[1]
+    m.expanded.removeAll(where: { $0.ioDisplayModeID == target.modeID })
+    let fresh = catalog
+    XCTAssertThrowsError(try fresh.switchTo(target, keepForSession: false, expecting: c.current))
+    XCTAssertTrue(m.logs.isEmpty)
+    XCTAssertThrowsError(try c.switchTo(target, keepForSession: false, expecting: c.current))
+    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "cancel"])
+  }
+  func testPreviewThenProcessExit() throws {
+    let c = catalog
+    let target = c.modes[1]
+    try c.switchTo(target, keepForSession: false, expecting: c.current)
+    XCTAssertEqual(DisplayCatalog.read(2), target)
+    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 0"])
+    m.terminate()
+    XCTAssertEqual(DisplayCatalog.read(2), c.current)
+  }
+  func testPreviewThenSessionConfirm() throws {
+    let c = catalog
+    let target = c.modes[1]
+    try c.switchTo(target, keepForSession: false, expecting: c.current)
+    let fresh = catalog
+    XCTAssertThrowsError(try fresh.switchTo(target, keepForSession: true, expecting: c.current))
+    try fresh.switchTo(target, keepForSession: true, expecting: target)
+    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 0", "begin", "stage 2 2", "finish 1"])
+    m.terminate()
+    XCTAssertEqual(DisplayCatalog.read(2), target)
+    m.logout()
+    XCTAssertEqual(DisplayCatalog.read(2), c.current)
+  }
+  func testTransactionalFailure() throws {
+    let cases = [
+      "begin": ["begin"], "nil": ["begin"], "stage": ["begin", "stage 2 2", "cancel"],
+      "finish": ["begin", "stage 2 2", "finish 0"],
+    ]
+    for (fault, expected) in cases {
+      MockScreen.s = MockScreen()
+      let c = catalog
+      m.failure = fault
+      XCTAssertThrowsError(try c.switchTo(c.modes[1], keepForSession: false, expecting: c.current))
+      XCTAssertEqual(m.logs, expected)
+      XCTAssertEqual(DisplayCatalog.read(2), c.current)
+    }
+  }
+}

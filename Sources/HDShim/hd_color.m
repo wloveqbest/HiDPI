@@ -6,180 +6,164 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ColorSync/ColorSync.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-/// 只接受「显示器类 + RGB 数据空间」的 profile：
-///   头 12–15 字节 = "mntr"，16–19 字节 = "RGB "
-/// 抽象类（abst，如 Sepia Tone）、色彩空间类（spac）、灰度（GRAY）都会让
-/// ColorSync 内部断言直接 abort，且无法用 @try/@catch 拦截。
+// 只读 ICC 头和标签数量。非显示器类及非 RGB 文件不能传给显示器设置接口。
 static BOOL isDisplayProfile(NSString *path) {
-  NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
-  if (handle == nil) {
-    return NO;
-  }
-  NSData *header = [handle readDataOfLength:128];
-  [handle closeFile];
-  if (header.length < 128) {
-    return NO;
-  }
-  const uint8_t *bytes = header.bytes;
-  return memcmp(bytes + 12, "mntr", 4) == 0 && memcmp(bytes + 16, "RGB ", 4) == 0;
+  const char *file = path.fileSystemRepresentation;
+  if (!file || !path.isAbsolutePath) return NO;
+  int fd = open(file, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+  if (fd < 0) return NO;
+
+  struct stat st;
+  uint8_t bytes[132];
+  BOOL readOK = fstat(fd, &st) == 0 && S_ISREG(st.st_mode)
+      && read(fd, bytes, sizeof(bytes)) == (ssize_t)sizeof(bytes);
+  close(fd);
+  if (!readOK) return NO;
+
+  uint32_t size, count;
+  memcpy(&size, bytes, sizeof(size));
+  memcpy(&count, bytes + 128, sizeof(count));
+  size = CFSwapInt32BigToHost(size);
+  count = CFSwapInt32BigToHost(count);
+  return size >= sizeof(bytes) && size <= st.st_size
+      && count > 0 && count <= (size - sizeof(bytes)) / 12
+      && memcmp(bytes + 36, "acsp", 4) == 0
+      && memcmp(bytes + 12, "mntr", 4) == 0
+      && memcmp(bytes + 16, "RGB ", 4) == 0;
 }
 
-static NSArray<NSString *> *profileDirectories(void) {
-  return @[
-    @"/System/Library/ColorSync/Profiles",
-    @"/Library/ColorSync/Profiles",
-    [@"~/Library/ColorSync/Profiles" stringByExpandingTildeInPath],
-  ];
+// 菜单只查询两份已知的系统 ICC，不再遍历所有描述文件目录。
+int hd_display_profile_available(const char *path) {
+  @autoreleasepool {
+    return path && isDisplayProfile([NSString stringWithUTF8String:path]);
+  }
 }
 
-int hd_list_color_profiles(char ***paths, int *count) {
-  if (paths == NULL || count == NULL) {
-    return -1;
-  }
-  NSMutableArray<NSString *> *found = [NSMutableArray array];
-  NSFileManager *fm = [NSFileManager defaultManager];
-  for (NSString *dir in profileDirectories()) {
-    NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:dir error:nil];
-    for (NSString *file in files) {
-      NSString *ext = file.pathExtension.lowercaseString;
-      NSString *fullPath = [dir stringByAppendingPathComponent:file];
-      if (([ext isEqualToString:@"icc"] || [ext isEqualToString:@"icm"]) && isDisplayProfile(fullPath)) {
-        [found addObject:fullPath];
-      }
-    }
-  }
-  *count = (int)found.count;
-  char **result = calloc(found.count, sizeof(char *));
-  for (NSUInteger i = 0; i < found.count; i++) {
-    result[i] = strdup(found[i].UTF8String);
-  }
-  *paths = result;
-  return 0;
-}
-
-void hd_free_profiles(char **paths, int count) {
-  if (paths == NULL) {
-    return;
-  }
-  for (int i = 0; i < count; i++) {
-    free(paths[i]);
-  }
-  free(paths);
-}
-
-/// 读出该显示器的默认 profile 标识与工厂 profile 的 URL
-static NSDictionary *factoryProfileInfo(CFUUIDRef uuid) {
-  CFDictionaryRef info = ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass, uuid);
-  if (info == NULL) {
+// Share the full check between file selection and the last moment before a write.
+// Never cache a URL as proof that the file at that location is still valid.
+static NSURL *verifiedProfileURL(const char *path) {
+  if (!path) return nil;
+  ColorSyncProfileRef profile = NULL;
+  @try {
+    NSString *name = [NSString stringWithUTF8String:path];
+    if (!isDisplayProfile(name)) return nil;
+    NSURL *url = [NSURL fileURLWithPath:name isDirectory:NO];
+    profile = ColorSyncProfileCreateWithURL((__bridge CFURLRef)url, NULL);
+    return profile && ColorSyncProfileVerify(profile, NULL, NULL) ? url : nil;
+  } @catch (NSException *exception) {
     return nil;
+  } @finally {
+    if (profile) CFRelease(profile);
   }
-  NSDictionary *dict = (__bridge NSDictionary *)info;
-  NSDictionary *factory = dict[@"FactoryProfiles"];
-  NSString *defaultID = factory[@"DeviceDefaultProfileID"];
-  NSDictionary *entry = defaultID ? factory[defaultID] : nil;
-  NSURL *url = entry[@"DeviceProfileURL"];
-  NSDictionary *result = nil;
-  if (defaultID != nil && url != nil) {
-    result = @{defaultID: url};
+}
+
+int hd_display_profile_verified(const char *path) {
+  @autoreleasepool {
+    return verifiedProfileURL(path) != nil;
   }
-  CFRelease(info);
-  return result;
 }
 
 int hd_apply_color_profile(uint32_t displayID, const char *path) {
-  if (path != NULL) {
-    NSString *profilePath = [NSString stringWithUTF8String:path];
-    if (!isDisplayProfile(profilePath)) {
-      return -5;  // 非显示器类 / 非 RGB，强设会让系统 abort
+  @autoreleasepool {
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
+    if (!uuid) return -1;
+    @try {
+      id value = (__bridge id)kCFNull;
+      if (path) {
+        value = verifiedProfileURL(path);
+        if (!value) return -5;
+      }
+      NSDictionary *info = @{(__bridge id)kColorSyncDeviceDefaultProfileID: value};
+      return ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid,
+                                              (__bridge CFDictionaryRef)info) ? 0 : -2;
+    } @catch (NSException *exception) {
+      NSLog(@"[hidpi] ColorSync 拒绝了该描述文件: %@", exception.reason);
+      return -2;
+    } @finally {
+      CFRelease(uuid);
     }
   }
-  CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID((CGDirectDisplayID)displayID);
-  if (uuid == NULL) {
+}
+
+static NSString *pathFromProfileValue(id value) {
+  if ([value isKindOfClass:NSString.class] && ![value hasPrefix:@"/"]) {
+    value = [NSURL URLWithString:value];
+  }
+  if ([value isKindOfClass:NSURL.class] && [value isFileURL]) value = [value path];
+  if (![value isKindOfClass:NSString.class] || ![value hasPrefix:@"/"] || [value length] < 2) return nil;
+  // Reject embedded NULs before converting a path to a C string.
+  const char *bytes = [value UTF8String];
+  return bytes && strlen(bytes) == [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ? value : nil;
+}
+
+// A failed ColorSync query must not show a checkmark next to "system default".
+static int readSelection(NSDictionary *info, char **factoryPath, char **selection) {
+  if (![info isKindOfClass:NSDictionary.class] || !info.count) return -1;
+  NSDictionary *factory = info[(__bridge NSString *)kColorSyncFactoryProfiles];
+  NSDictionary *custom = info[(__bridge NSString *)kColorSyncCustomProfiles];
+  if (factory && ![factory isKindOfClass:NSDictionary.class]) return -1;
+  if (custom && ![custom isKindOfClass:NSDictionary.class]) return -1;
+  NSString *key = (__bridge NSString *)kColorSyncDeviceDefaultProfileID;
+  NSString *defaultID = factory[key];
+  if (![defaultID isKindOfClass:NSString.class] || !defaultID.length) {
+    if (factory.count > 1) return -1;
+    defaultID = factory.allKeys.firstObject;
+  }
+  NSDictionary *entry = defaultID ? factory[defaultID] : nil;
+  if (entry && ![entry isKindOfClass:NSDictionary.class]) return -1;
+  id original = entry[(__bridge NSString *)kColorSyncDeviceProfileURL];
+  NSString *originalPath = pathFromProfileValue(original);
+  if (original && original != (__bridge id)kCFNull && !originalPath.length) return -1;
+
+  id selected = defaultID ? custom[defaultID] : nil;
+  if (!selected) selected = custom[key];
+  if (!selected && !defaultID && custom.count) {
+    if (custom.count != 1) return -1;
+    selected = custom.allValues.firstObject;
+  }
+  NSString *path = pathFromProfileValue(selected);
+  if (selected && selected != (__bridge id)kCFNull && !path.length) return -1;
+  // Metadata, a dangling mode ID or an empty profile record alone cannot
+  // establish a factory selection. A valid active custom path is sufficient.
+  if (!path.length && !originalPath.length) return -1;
+  const char *a = originalPath.UTF8String;
+  const char *b = path.UTF8String;
+  if ((originalPath && !a) || (path && !b)) return -1;
+  char *factoryCopy = a ? strdup(a) : NULL;
+  char *customCopy = b ? strdup(b) : NULL;
+  if ((a && !factoryCopy) || (b && !customCopy)) {
+    free(factoryCopy);
+    free(customCopy);
     return -1;
   }
-  NSDictionary *info = nil;
-  if (path != NULL) {
-    info = @{(__bridge id)kColorSyncDeviceDefaultProfileID
-             : [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]]};
-    // 上面这种写法用错了 key，改用「profile 标识 -> URL」的形式
-    NSDictionary *factory = factoryProfileInfo(uuid);
-    if (factory != nil) {
-      info = @{factory.allKeys.firstObject: [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]]};
-    }
-  } else {
-    // 传 NULL 表示清除自定义描述文件，回到系统默认
-    bool cleared = false;
+  *factoryPath = factoryCopy;
+  *selection = customCopy;
+  return 0;
+}
+
+int hd_read_color_profile(uint32_t displayID, char **factoryPath, char **selection) {
+  if (!factoryPath || !selection || factoryPath == selection) return -1;
+  *factoryPath = NULL;
+  *selection = NULL;
+  @autoreleasepool {
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
+    if (!uuid) return -1;
+    CFDictionaryRef info = NULL;
     @try {
-      cleared = ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid, NULL);
+      info = ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass, uuid);
+      return readSelection((__bridge NSDictionary *)info, factoryPath, selection);
     } @catch (NSException *exception) {
-      NSLog(@"[hidpi] 清除自定义描述文件失败: %@", exception.reason);
-    }
-    if (cleared) {
+      NSLog(@"[hidpi] 读取 ColorSync 设备信息失败: %@", exception.reason);
+      return -1;
+    } @finally {
+      if (info) CFRelease(info);
       CFRelease(uuid);
-      return 0;
-    }
-    info = factoryProfileInfo(uuid);
-  }
-  bool ok = false;
-  @try {
-    ok = info != nil
-        && ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid, (__bridge CFDictionaryRef)info);
-  } @catch (NSException *exception) {
-    NSLog(@"[hidpi] ColorSync 拒绝了该描述文件: %@", exception.reason);
-    ok = false;
-  }
-  CFRelease(uuid);
-  return ok ? 0 : -2;
-}
-
-/// CFURL / NSString / NSURL 统一转成文件路径
-static NSString *pathFromProfileValue(id value) {
-  if ([value isKindOfClass:[NSURL class]]) {
-    return [(NSURL *)value path];
-  }
-  if ([value isKindOfClass:[NSString class]]) {
-    NSString *text = (NSString *)value;
-    if ([text hasPrefix:@"file://"]) {
-      return [(NSURL *)[NSURL URLWithString:text] path];
-    }
-    return text;
-  }
-  return nil;
-}
-
-char *hd_current_color_profile(uint32_t displayID) {
-  CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID((CGDirectDisplayID)displayID);
-  if (uuid == NULL) {
-    return NULL;
-  }
-  CFDictionaryRef info = NULL;
-  @try {
-    info = ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass, uuid);
-  } @catch (NSException *exception) {
-    NSLog(@"[hidpi] 读取 ColorSync 设备信息失败: %@", exception.reason);
-  }
-  CFRelease(uuid);
-  if (info == NULL) {
-    return NULL;
-  }
-
-  NSDictionary *dict = (__bridge NSDictionary *)info;
-  char *result = NULL;
-
-  NSDictionary *custom = dict[@"CustomProfiles"];
-  NSDictionary *factory = dict[@"FactoryProfiles"];
-  NSString *defaultID = factory[@"DeviceDefaultProfileID"];
-  NSString *factoryPath = pathFromProfileValue(factory[defaultID][@"DeviceProfileURL"]);
-
-  if ([custom isKindOfClass:[NSDictionary class]] && custom.count > 0) {
-    NSString *customPath = pathFromProfileValue([custom allValues].firstObject);
-    // 与工厂 profile 相同即视为系统默认
-    if (customPath.length > 0 && (factoryPath == nil || ![factoryPath isEqualToString:customPath])) {
-      result = strdup(customPath.UTF8String);
     }
   }
-  CFRelease(info);
-  return result;
 }

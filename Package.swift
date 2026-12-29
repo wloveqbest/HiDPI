@@ -1,6 +1,15 @@
 // swift-tools-version:5.9
 import PackageDescription
 
+#if os(Linux)
+// The CoreGraphics fixture is for unit tests only. Never link it into the macOS app.
+let package = Package(name: "HiDPITests", targets: [
+  .target(name: "CoreGraphics", path: "Tests/LinuxCoreGraphics"),
+  .target(name: "HiDPICore", dependencies: ["CoreGraphics"], path: "Sources/HiDPICore"),
+  .testTarget(name: "HiDPICoreTests", dependencies: ["HiDPICore", "CoreGraphics"]),
+  .testTarget(name: "SimulatedDisplayTests", dependencies: ["HiDPICore", "CoreGraphics"])
+])
+#else
 let package = Package(
   name: "hidpi",
   platforms: [.macOS(.v12)],
@@ -13,6 +22,7 @@ let package = Package(
         .linkedFramework("Foundation"),
         .linkedFramework("CoreGraphics"),
         .linkedFramework("ColorSync"),
+        .linkedFramework("IOKit"),
       ]
     ),
     .target(
@@ -30,5 +40,7 @@ let package = Package(
       dependencies: ["HDShim", "HiDPICore"],
       path: "Sources/HiDPIMenuBar"
     ),
+    .testTarget(name: "HiDPICoreTests", dependencies: ["HiDPICore"]),
   ]
 )
+#endif

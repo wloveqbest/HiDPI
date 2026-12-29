@@ -3,11 +3,10 @@
 # 用 GitHub API 创建/复用 Release 并上传附件（不依赖 gh CLI）
 #
 # 用法:
-#   export GITHUB_TOKEN=ghp_xxx           # 需要 repo 权限
-#   ./scripts/publish-release.sh v1.0.0 dist/HiDPI-1.0.0.dmg
+#   ./scripts/publish-release.sh v2.0.0 dist/HiDPI-2.0.0.dmg
 #
 # 可选环境变量:
-#   OWNER=wloveqbest   REPO=HiDPI   NAME="v1.0.0"
+#   OWNER=wloveqbest   REPO=HiDPI   NAME="HiDPI v2.0.0"
 #
 set -euo pipefail
 
@@ -16,7 +15,8 @@ ASSET="${2:?用法: publish-release.sh <tag> <文件>}"
 
 OWNER="${OWNER:-wloveqbest}"
 REPO="${REPO:-HiDPI}"
-NAME="${NAME:-$TAG}"
+NAME="${NAME:-HiDPI $TAG}"
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "无效的版本标签" >&2; exit 1; }
 
 : "${GITHUB_TOKEN:?请先 export GITHUB_TOKEN=<有 repo 权限的 token>}"
 
@@ -43,8 +43,6 @@ if [ -z "$RELEASE_ID" ]; then
   echo "==> 创建 release $TAG"
   BODY_FILE="$(mktemp)"
   {
-    echo "首个可日常使用的版本。"
-    echo
     if [ -f CHANGELOG.md ]; then
       # 取 CHANGELOG 中该 tag 的段落（去掉首个标题行）
       awk -v tag="## $TAG" 'index($0, tag) == 1 {flag=1; next} /^## / {flag=0} flag' CHANGELOG.md | sed '/^$/N;/^\n$/D'
@@ -55,12 +53,12 @@ if [ -z "$RELEASE_ID" ]; then
     -d "$(python3 -c "
 import json, sys, pathlib
 print(json.dumps({
-    'tag_name': '$TAG',
-    'name': '$NAME',
-    'body': pathlib.Path('$BODY_FILE').read_text(),
+    'tag_name': sys.argv[1],
+    'name': sys.argv[2],
+    'body': pathlib.Path(sys.argv[3]).read_text(),
     'draft': False,
     'prerelease': False,
-}))")")
+}))" "$TAG" "$NAME" "$BODY_FILE")")
   rm -f "$BODY_FILE"
 
   RELEASE_ID=$(printf '%s' "$RESPONSE" | python3 -c "

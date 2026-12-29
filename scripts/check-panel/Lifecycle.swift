@@ -1,0 +1,353 @@
+import AppKit
+import HiDPICore
+import QuartzCore
+
+/// Exercise real AppKit objects with no app delegate and no system-setting callbacks.
+@main struct PanelLifecycle {
+  @MainActor static func main() {
+    do { try check() } catch { print(error.localizedDescription); exit(1) }
+  }
+  @MainActor static func check() throws {
+    _ = NSApplication.shared
+    let id = DisplayIdentity(CGMainDisplayID())
+    guard id.isTarget, id.available, let mode = DisplayCatalog.read(id.id) else {
+      throw DisplayFailure("请将 H27T22C 设为主屏。")
+    }
+    guard let profile = ColorProfileCatalog.current(displayID: id.id) else { throw DisplayFailure("无法读取颜色。") }
+    let screen = PanelModel.Screen(name: "H27T22C", identity: id, current: mode, profile: profile)
+    let model = PanelModel(display: screen, awake: false, login: true, pending: nil)
+    guard let catalog = DisplayCatalog(id) else { throw DisplayFailure("无法获取档位。") }
+    guard catalog.contains(mode),
+          !PreviewRequest(catalog, target: mode).canStart(in: catalog),
+          let alternateMode = catalog.modes.first(where: { !$0.sameRendering(as: mode) }),
+          PreviewRequest(catalog, target: alternateMode).canStart(in: catalog) else {
+      throw DisplayFailure("预览的原档位或目标档位校验异常。")
+    }
+    let initial = StartupDefaults(current: mode, profile: profile)
+    let saved = try id.startupStore.load()
+    var actions = [PanelAction]()
+    let panel = DisplayPanel(model: model) { actions.append($0) }
+    let window = NSWindow(contentRect: panel.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = panel
+    let originalFrame = panel.frame
+    let windowFrame = window.frame
+    let originalControls = panel.subviews.map { ($0, $0.frame) }
+    let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
+    func checkControls(in view: DisplayPanel, switches: Int) throws {
+      let visible = view.subviews.compactMap { $0 as? NSControl }.filter { !$0.isHidden }
+      guard visible.filter({ $0 is NSSwitch }).count == switches else { throw DisplayFailure("可见开关数量不符。") }
+      for (i, control) in visible.enumerated() {
+        let rect = control.frame
+        guard !rect.isEmpty, view.bounds.contains(rect),
+              visible.prefix(i).allSatisfy({ rect.intersection($0.frame).isEmpty }) else {
+          throw DisplayFailure("控件超出面板或点击区域重叠。\(rect)")
+        }
+      }
+    }
+    func checkPosition() throws {
+      guard panel.window === window, window.frame == windowFrame, panel.frame == originalFrame,
+            panel.bounds.size == NSSize(width: 248, height: 208),
+            originalControls.allSatisfy({ $0.0.superview === panel && $0.0.frame == $0.1 }),
+            !NSApp.windows.contains(where: { $0.isVisible && !windows.contains(ObjectIdentifier($0)) }) else {
+        throw DisplayFailure("默认设置必须复用原位置和控件。")
+      }
+      try checkControls(in: panel, switches: panel.editor == nil ? 3 : 1)
+      let pixels = panel.renderSizeFrame
+      let text = NSAttributedString(string: "3840×2160", attributes: [.font: NSFont.systemFont(ofSize: 11)])
+      guard let density = panel.subviews.first(where: { $0 is NSSwitch && $0.tag == 0 }),
+            pixels.width >= ceil(text.size().width), pixels.maxX + 4 <= density.frame.minX else {
+        throw DisplayFailure("渲染尺寸与 HiDPI 开关间距不足。")
+      }
+    }
+    try checkPosition()
+    let waiting = DisplayPanel(model: PanelModel(display: nil, awake: false, login: true, pending: nil)) { _ in }
+    guard waiting.bounds.size == NSSize(width: 248, height: 98),
+          waiting.subviews.filter({ $0 is NSButton && !$0.isHidden }).count == 1,
+          !waiting.makeMenu(.more).items.contains(where: { $0.title == "默认设置" }),
+          [Picker.resolution, .rate, .profile].allSatisfy({ waiting.makeMenu($0).items.isEmpty }) else {
+      throw DisplayFailure("等待外接屏时的布局或菜单不正确。")
+    }
+    try checkControls(in: waiting, switches: 2)
+    func button(_ title: String) throws -> NSButton {
+      guard let b = panel.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.title == title && !$0.isHidden })
+        else { throw DisplayFailure("缺少按钮 \(title)") }
+      return b
+    }
+    func click(_ title: String) throws {
+      let b = try button(title)
+      guard b.isEnabled, b.sendAction(b.action, to: b.target) else { throw DisplayFailure("操作失败 \(title)") }
+    }
+    func choose(_ picker: Picker, _ name: String) throws {
+      let menu = panel.makeMenu(picker)
+      guard let i = menu.items.firstIndex(where: {
+        $0.isEnabled && ($0.title == name || $0.attributedTitle?.string.hasPrefix(name + "\t") == true)
+      }) else {
+        throw DisplayFailure("选项缺失 \(name)，已有 \(menu.items.map(\.title))")
+      }
+      menu.performActionForItem(at: i)
+    }
+    func openDefaults(in view: DisplayPanel) throws {
+      guard !view.subviews.compactMap({ $0 as? NSButton }).contains(where: { $0.title == "默认设置" }) else {
+        throw DisplayFailure("主面板不应有单独的默认设置按钮。")
+      }
+      let menu = view.makeMenu(.more)
+      let entries = menu.items.indices.filter { menu.items[$0].title == "默认设置" }
+      guard entries.count == 1, let index = entries.first, menu.items[index].isEnabled,
+            menu.items[index].keyEquivalent == ",",
+            menu.items[index].keyEquivalentModifierMask == .command else {
+        throw DisplayFailure("更多菜单必须恰好有一个可用的默认设置入口。")
+      }
+      menu.performActionForItem(at: index)
+    }
+    guard let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ",",
+            charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43),
+          !waiting.performKeyEquivalent(with: shortcut),
+          panel.performKeyEquivalent(with: shortcut), let opened = panel.editor,
+          panel.performKeyEquivalent(with: shortcut), panel.editor === opened, actions.isEmpty else {
+      throw DisplayFailure("默认设置快捷键未生效或重复打开。")
+    }
+    try checkPosition()
+    panel.cancelOperation(nil)
+    guard panel.editor == nil, case .endEditing = actions.first, actions.count == 1 else {
+      throw DisplayFailure("快捷键打开后无法原位返回。")
+    }
+    actions.removeAll()
+    let mainRates = model.choices(.rate).compactMap { row -> Int? in
+      guard case .select(let selected)? = row.action else { return nil }
+      return selected.milliHz
+    }
+    guard !mainRates.isEmpty, mainRates == mainRates.sorted(by: >), mainRates.contains(mode.milliHz) else {
+      throw DisplayFailure("主面板刷新率列表顺序或当前选项异常。")
+    }
+    let stale = PanelModel.Screen(name: screen.name, identity: id, current: mode, profile: nil)
+    let oldColors = PanelModel(display: stale, awake: false, login: true, pending: nil).choices(.profile)
+    guard oldColors.count == 1, case .refresh? = oldColors[0].action else {
+      throw DisplayFailure("旧颜色状态仍可直接写入。")
+    }
+    print("Menu OK · local Command-comma, inline cancel, rate order, stale colors")
+    try openDefaults(in: panel)
+    try checkPosition()
+    guard panel.editor?.draft == saved, actions.isEmpty else { throw DisplayFailure("默认设置回显错误。") }
+    panel.chooseFile("/dev/null")
+    guard panel.editor?.draft == saved, !(try button("保存")).isEnabled,
+          panel.editor?.hint.contains("文件无效") == true, actions.isEmpty else {
+      throw DisplayFailure("无效颜色文件覆盖了草稿，或仍可保存。")
+    }
+    try choose(.rate, "沿用当前刷新率")
+    guard panel.editor?.draft.color == saved.color, !(try button("保存")).isEnabled,
+          panel.editor?.hint.contains("文件无效") == true, actions.isEmpty else {
+      throw DisplayFailure("调整刷新率不应清除无效颜色文件提示。")
+    }
+    panel.chooseFile(DisplayColor.directory + "/Display P3.icc")
+    guard panel.editor?.canSave == true, actions.isEmpty else {
+      throw DisplayFailure("更正颜色文件后仍不能保存。")
+    }
+    panel.chooseFile("/dev/null")
+    try click("使用当前设置")
+    guard panel.editor?.draft == initial, try button("保存").isEnabled else {
+      throw DisplayFailure("使用当前设置后仍有文件错误。")
+    }
+    try choose(.rate, "沿用当前刷新率")
+    guard panel.editor?.draft.milliHz == nil, panel.editor?.canSave == true,
+          panel.editor?.hint.contains("预览") == false else {
+      throw DisplayFailure("沿用当前刷新率应保持当前画面。")
+    }
+    let shown = panel.makeMenu(.rate).items.dropFirst().map(\.title)
+    let available = catalog.choices(mode.size, hiDPI: mode.hiDPI)
+    guard shown == available.sorted(by: { $0.milliHz > $1.milliHz }).map(\.rateText) else {
+      throw DisplayFailure("编辑页的可选刷新率应由高至低排列。")
+    }
+    panel.chooseFile("/dev/null")
+    try click("恢复初始值")
+    guard panel.editor?.draft == .standard, try button("保存").isEnabled else {
+      throw DisplayFailure("恢复初始值后仍有文件错误。")
+    }
+    panel.chooseFile("/dev/null")
+    try choose(.profile, "不更改颜色")
+    guard panel.editor?.draft == .standard, try button("保存").isEnabled, actions.isEmpty else {
+      throw DisplayFailure("重新选择同一颜色后仍有文件错误。")
+    }
+    let alternate = DesktopSize(2048, 1152)
+    if let rate = catalog.choices(alternate).first {
+      try choose(.resolution, alternate.description)
+      try choose(.rate, rate.rateText)
+      try choose(.profile, "sRGB")
+      let wanted = StartupDefaults(size: alternate, hiDPI: true, milliHz: rate.milliHz,
+                                   color: .file(DisplayColor.directory + "/sRGB Profile.icc"))
+      guard panel.editor?.draft == wanted, try button("保存").isEnabled, actions.isEmpty else {
+        throw DisplayFailure("草稿编辑结果不正确。")
+      }
+      if let density = panel.subviews.compactMap({ $0 as? NSSwitch }).first(where: { !$0.isHidden && $0.isEnabled }) {
+        density.state = .off
+        density.sendAction(density.action, to: density.target)
+        guard panel.editor?.draft.hiDPI == false else { throw DisplayFailure("密度未更新。") }
+      }
+    }
+    try click("使用当前设置")
+    guard panel.editor?.draft == initial, actions.isEmpty else { throw DisplayFailure("读取当前配置失败。") }
+    try click("取消")
+    try checkPosition()
+    guard case .endEditing = actions.first, actions.count == 1, panel.editor == nil,
+          panel.subviews.count == originalControls.count else { throw DisplayFailure("未能原位取消。") }
+    actions.removeAll()
+    try openDefaults(in: panel)
+    try checkPosition()
+    guard panel.editor?.draft == saved else { throw DisplayFailure("取消后意外保留草稿。") }
+    try click("使用当前设置")
+    try click("保存")
+    guard actions.count == 1, case .saveDefaults(let draft) = actions.first, draft == initial else {
+      throw DisplayFailure("保存操作未正确传递。")
+    }
+    panel.finishEditing(updated: model)
+    try checkPosition()
+    let invalid = StartupDefaults(size: mode.size, hiDPI: mode.hiDPI, milliHz: 12345, color: .system)
+    let missing = StartupEditor(catalog: catalog, profile: profile, saved: invalid, login: false)
+    guard missing.draft == invalid, !missing.canSave, try id.startupStore.load() == saved else {
+      throw DisplayFailure("不支持的刷新率或草稿隔离检查失败。")
+    }
+    print("Inline editor OK · 248×208 · waiting 248×98 · controls in bounds, no overlaps · More menu only, three menus, density, cancel, save · no writes")
+
+    // Exercise the on-screen path without activating the app or intercepting clicks.
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    func checkSlide(_ side: CATransitionSubtype, duration: CFTimeInterval, reversing: Bool = false) throws {
+      try checkPosition()
+      let animation = panel.layer?.animation(forKey: kCATransition)
+      if reduced {
+        guard animation == nil else { throw DisplayFailure("减少动态效果时仍有过渡。") }
+      } else {
+        guard let push = animation as? CATransition, push.type == .push,
+              push.subtype == side, push.isRemovedOnCompletion, push.endProgress == 1,
+              push.duration > 0, push.duration <= duration,
+              reversing ? (push.startProgress > 0 && push.startProgress < 1 && push.duration < duration)
+                        : (push.startProgress == 0 && abs(push.duration - duration) < 0.001) else {
+          throw DisplayFailure("默认设置滑动方向、进度或时长不正确。")
+        }
+      }
+    }
+    func settle() throws {
+      window.displayIfNeeded()
+      CATransaction.flush()
+      let deadline = Date(timeIntervalSinceNow: 1)
+      while panel.layer?.animation(forKey: kCATransition) != nil && deadline.timeIntervalSinceNow > 0 {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+      }
+      guard panel.layer?.animation(forKey: kCATransition) == nil else {
+        throw DisplayFailure("滑动结束后未清理动画。")
+      }
+      try checkPosition()
+    }
+    func hit(_ control: NSView) -> NSView? {
+      let center = NSPoint(x: control.frame.midX, y: control.frame.midY)
+      return panel.hitTest(panel.convert(center, to: panel.superview))
+    }
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.animationBehavior = .none
+    window.orderFront(nil)
+    guard window.isVisible else { throw DisplayFailure("测试窗口未进入显示状态。") }
+    window.displayIfNeeded()
+    CATransaction.flush()
+    actions.removeAll()
+    try openDefaults(in: panel)
+    try checkSlide(.fromRight, duration: 0.28)
+    if !reduced {
+      guard hit(try button("保存")) === panel else { throw DisplayFailure("滑动时可以误点保存。") }
+      guard let density = panel.subviews.first(where: { $0 is NSSwitch && $0.tag == 0 }) as? NSSwitch
+        else { throw DisplayFailure("HiDPI 开关缺失。") }
+      let state = density.state
+      density.state = state == .on ? .off : .on
+      density.sendAction(density.action, to: density.target)
+      try click("恢复初始值")
+      try click("保存")
+      guard actions.isEmpty, density.state == state, panel.editor?.draft == saved else {
+        throw DisplayFailure("进场期间不应改变草稿或保存。")
+      }
+    }
+    window.displayIfNeeded()
+    CATransaction.flush()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+    panel.cancelOperation(nil)
+    try checkSlide(.fromLeft, duration: 0.25, reversing: true)
+    guard actions.count == 1, case .endEditing = actions.first, panel.editor == nil else {
+      throw DisplayFailure("过渡中取消失败。")
+    }
+    try settle()
+    actions.removeAll()
+    try openDefaults(in: panel)
+    try checkSlide(.fromRight, duration: 0.28)
+    try settle()
+    let save = try button("保存")
+    guard hit(save) === save else { throw DisplayFailure("滑动结束后保存按钮不可点击。") }
+    try click("使用当前设置")
+    try click("保存")
+    guard actions.count == 1, case .saveDefaults(let request) = actions.first, request == initial else {
+      throw DisplayFailure("过渡中保存回调异常。")
+    }
+    panel.setSaving(true)
+    panel.finishEditing(updated: model)
+    try checkSlide(.fromLeft, duration: 0.25)
+    if !reduced, let login = panel.subviews.compactMap({ $0 as? NSSwitch }).last,
+       hit(login) !== panel {
+      throw DisplayFailure("返回期间可以误点开机自启。")
+    }
+    if !reduced, let login = panel.subviews.compactMap({ $0 as? NSSwitch }).last {
+      login.state = .off
+      login.sendAction(login.action, to: login.target)
+      guard login.state == .on, actions.count == 1 else { throw DisplayFailure("返回时意外关闭自启。") }
+    }
+    try settle()
+    guard panel.editor == nil, panel.subviews.count == originalControls.count else {
+      throw DisplayFailure("返回后编辑器未清理。")
+    }
+    try openDefaults(in: panel)
+    try settle()
+    try click("取消")
+    try checkSlide(.fromLeft, duration: 0.25)
+    try settle()
+    guard actions.count == 2, case .endEditing = actions.last else { throw DisplayFailure("取消失败。") }
+    try openDefaults(in: panel)
+    try checkSlide(.fromRight, duration: 0.28)
+    let root = panel.layer
+    window.contentView = nil
+    guard root?.animation(forKey: kCATransition) == nil, panel.window == nil,
+          actions.count == 2, try id.startupStore.load() == saved else {
+      throw DisplayFailure("关闭时过渡未清理或默认值发生变化。")
+    }
+    window.orderOut(nil)
+    print("Transition OK · \(reduced ? "reduced motion" : "push right to left and back") · Esc reversal, hit testing, save, cancel, detach · no writes")
+
+    for i in 1...50 {
+      weak var panelRef: DisplayPanel?
+      weak var menuRef: NSMenu?
+      weak var entryRef: NSMenuItem?
+      weak var editorRef: StartupEditor?
+      try autoreleasepool {
+        var events = 0
+        let panel = DisplayPanel(model: model) { _ in events += 1 }
+        panelRef = panel
+        let resolutions = panel.makeMenu(.resolution)
+        menuRef = resolutions
+        entryRef = resolutions.items.first
+        guard resolutions.items.filter({ $0.attributedTitle != nil }).count == AirProfile.commonSizes.count,
+              panel.makeMenu(.rate).items.contains(where: { $0.state == .on }),
+              panel.makeMenu(.profile).items.filter({ $0.state == .on }).count == 1,
+              let quit = panel.makeMenu(.more).items.last, quit.isEnabled else {
+          throw DisplayFailure("第 \(i) 轮菜单内容检查失败。")
+        }
+        resolutions.performActionForItem(at: 0)
+        guard events == 1 else { throw DisplayFailure("菜单回调异常。") }
+        try openDefaults(in: panel)
+        editorRef = panel.editor
+        guard editorRef != nil, events == 1 else { throw DisplayFailure("编辑器意外发出显示命令。") }
+      }
+      guard panelRef == nil && menuRef == nil && entryRef == nil && editorRef == nil else {
+        throw DisplayFailure("第 \(i) 轮释放失败，面板 \(panelRef != nil)，菜单 \(menuRef != nil)，菜单项 \(entryRef != nil)。")
+      }
+    }
+    guard id.available, DisplayCatalog.read(id.id) == mode, ColorProfileCatalog.current(displayID: id.id) == profile else {
+      throw DisplayFailure("检查期间屏幕发生变化。")
+    }
+    print("50 cycles OK · panel, draft, resolution menu and first item released · \(mode.title)")
+  }
+}
