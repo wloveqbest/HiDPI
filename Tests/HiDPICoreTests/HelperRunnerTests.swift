@@ -14,8 +14,20 @@ struct HelperRunnerTests {
   }
 
   @Test func interruptIsNotCancellationExitCode() async throws {
+    #if os(Linux)
+    // Noninteractive shells can inherit a blocked or ignored SIGINT from
+    // the test runner. Explicitly restore its disposition and signal mask.
+    let result = try await HelperRunner.run(executable: URL(fileURLWithPath: "/usr/bin/python3"),
+      arguments: ["-c", """
+        import os, signal
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+        os.kill(os.getpid(), signal.SIGINT)
+        """], timeout: 5)
+    #else
     let result = try await HelperRunner.run(executable: shell,
       arguments: ["-c", "kill -INT $$"], timeout: 5)
+    #endif
     #expect(result.exitCode == nil)
     #expect(!result.timedOut)
   }
