@@ -143,6 +143,10 @@ do {
     if displays.isEmpty { print("未检测到外接屏。") }
     for (screen, name) in displays {
       print("\(name) · ID \(screen.id) · \(screen.model)")
+      if (args.first == "plan" || args.first == "check") && !screen.supportsStartup {
+        print("已跳过。补建和激活检查仅适用于横向 H27T22C 主屏。")
+        continue
+      }
       if args.first == "list" {
         if screen.available, let current = DisplayCatalog.read(screen.id) {
           print(current.title)

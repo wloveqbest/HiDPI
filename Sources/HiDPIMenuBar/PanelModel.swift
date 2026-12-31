@@ -140,7 +140,7 @@ struct Option {
         print(o.checked ? "✓" : " ", o.title)
       }
       print("HiDPI", d.current.hiDPI, "刷新率", d.current.rateText, "颜色描述文件", d.profileName)
-    } else { print("等待外接显示器") }
+    } else { print("请连接外屏并设为主屏") }
     print("常亮", awake, "开机自启", login)
   }
 }

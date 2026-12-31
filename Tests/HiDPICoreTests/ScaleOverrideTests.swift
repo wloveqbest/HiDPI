@@ -138,6 +138,24 @@ struct ScaleOverrideTests {
     #expect(throws: (any Error).self) { _ = try store.transaction(snapshot: missing, installing: nil) }
   }
 
+  @Test func restoreRejectsImpossibleInstallEvenWhenRecordedBytesMatch() throws {
+    let store = try display()
+    let plan = try store.plan(sizes: [presets[0]], snapshot: empty)
+    let state = try store.transaction(snapshot: empty, installing: plan.plist).after
+    var backup = try parse(try #require(state.backup))
+    var target = try parse(plan.plist)
+    let valid = Data([0, 0, 15, 0, 0, 0, 8, 112])
+    let odd = Data([0, 0, 15, 1, 0, 0, 8, 112])
+    for invalid in [[valid, valid], [odd], [Data(repeating: 0, count: 8)]] {
+      target["scale-resolutions"] = invalid
+      let bytes = try PropertyListSerialization.data(fromPropertyList: target, format: .binary, options: 0)
+      backup["after"] = bytes
+      let saved = try PropertyListSerialization.data(fromPropertyList: backup, format: .binary, options: 0)
+      let bad = Snapshot(target: bytes, backup: saved)
+      #expect(throws: (any Error).self) { _ = try store.transaction(snapshot: bad, installing: nil) }
+    }
+  }
+
   @Test func testSingleRollbackReturnsExactPriorFilesWithoutDroppingEarlierModes() throws {
     let store = try display()
     let raw = try PropertyListSerialization.data(

@@ -9,7 +9,12 @@ import QuartzCore
   }
   @MainActor static func check() throws {
     _ = NSApplication.shared
+    #if HIDPI_OFFLINE
+    let id = OfflinePanel.configure()
+    defer { precondition(MockScreen.s.logs.isEmpty, "Unexpected display write from the panel") }
+    #else
     let id = DisplayIdentity(CGMainDisplayID())
+    #endif
     guard id.isTarget, id.available, let mode = DisplayCatalog.read(id.id) else {
       throw DisplayFailure("请将 H27T22C 设为主屏。")
     }
@@ -17,6 +22,21 @@ import QuartzCore
     let screen = PanelModel.Screen(name: "H27T22C", identity: id, current: mode, profile: profile)
     let model = PanelModel(display: screen, awake: false, login: true, pending: nil)
     guard let catalog = DisplayCatalog(id) else { throw DisplayFailure("无法获取档位。") }
+    #if HIDPI_OFFLINE
+    guard catalog.availability(of: catalog.quickMode(DesktopSize(1280, 720))) == .native,
+          catalog.availability(of: mode) == .scaled,
+          catalog.choices(mode.size).map(\.milliHz) == [75000, 60000, 59940, 0] else {
+      throw DisplayFailure("模拟屏幕的原生模式、缩放或刷新率异常。")
+    }
+    let sample = StartupEditor(catalog: catalog, profile: profile, saved: .standard, login: true)
+    sample.change(.size(DesktopSize(1280, 720)))
+    for (rate, label) in [(60000, HiDPIAvailability.scaled), (75000, HiDPIAvailability.native)] {
+      sample.change(.rate(rate))
+      guard sample.canSave, sample.choices(.resolution).first(where: { $0.checked })?.detail == label.rawValue else {
+        throw DisplayFailure("默认设置的 HiDPI 标记没有随草稿刷新率变化。")
+      }
+    }
+    #endif
     guard catalog.contains(mode),
           !PreviewRequest(catalog, target: mode).canStart(in: catalog),
           let alternateMode = catalog.modes.first(where: { !$0.sameRendering(as: mode) }),

@@ -91,8 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   // Later wake/replug events must not undo a mode chosen manually.
   private func displayReady() {
     refreshWork = nil
-    guard canDetect, let (_, screen) = external(), screen.supportsStartup else { return }
-    guard let catalog = DisplayCatalog(screen), catalog.listsCurrentRendering else {
+    guard canDetect else { return }
+    let screen = DisplayIdentity(CGMainDisplayID())
+    guard screen.isTarget, screen.rotation == 0, CGDisplayIsBuiltin(screen.id) == 0 else { return }
+    // The main ID can be visible before its mirror route and mode list settle.
+    guard screen.supportsStartup, let catalog = DisplayCatalog(screen), catalog.listsCurrentRendering else {
       if !startup.isFinished {
         if startup.unavailable() == .retry { scheduleDetection() }
         else { startupNote = "登录时无法读取显示模式，已保留当前画面。"; updateStatus() }
@@ -174,6 +177,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let needsPreview = !target.sameRendering(as: fresh.current)
         if needsPreview {
+          // A change of timing can itself change the factory profile. Catch
+          // edits made during drafting while the original timing is still live.
+          if draft.color != .unchanged {
+            guard let original = display.profile,
+                  ColorProfileCatalog.current(displayID: screen.id) == original else {
+              throw DisplayFailure("原来的颜色已变化或无法读取，请重新检测显示器。")
+            }
+          }
           // Only a real video mode change needs the independent safety dialog.
           panel?.close()
           let request = PreviewRequest(fresh, target: target, forStartup: true)
@@ -220,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   func snapshot() -> PanelModel {
     var screen: PanelModel.Screen?
-    if let (name, identity) = external(), identity.isMainExternal,
+    if let (name, identity) = external(),
        let current = DisplayCatalog.read(identity.id) {
       screen = PanelModel.Screen(name: name, identity: identity, current: current,
         profile: ColorProfileCatalog.current(displayID: identity.id))
@@ -409,6 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       if mode.sameRendering(as: catalog.current) { message("HiDPI 已启用", mode.title) }
       else { preview(catalog, mode) }
     case .request(let requested):
+      guard catalog.screen.supportsStartup else {
+        message("此尺寸没有 HiDPI 档位", "请改选系统已提供的 HiDPI 尺寸。补建档位仅支持横向 H27T22C 主屏。")
+        return
+      }
       busy = true
       Task { await requestMode(catalog, size: requested) }
     case .unsupported:

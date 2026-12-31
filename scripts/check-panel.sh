@@ -1,5 +1,5 @@
 #!/bin/bash
-# Read-only integration checks for a connected H27T22C.
+# Read-only integration checks for a connected H27T22C or a CI fixture.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build
@@ -16,7 +16,29 @@ if grep -q '_ColorSyncDeviceSetCustomProfiles' .build/check-color.symbols; then
   exit 1
 fi
 .build/check-color
-if [[ "${1:-}" == --offline ]]; then exit 0; fi
+if [[ "${1:-}" == --offline ]]; then
+  # These modules are local to the test executable. Do not add them to the
+  # SwiftPM search path or link against the production HDShim.
+  out=.build/offline-panel
+  mkdir -p "$out"
+  xcrun swiftc -parse-as-library -emit-module -emit-object -module-name HDShim \
+    -emit-module-path "$out/HDShim.swiftmodule" scripts/check-panel/OfflineProfiles.swift -o "$out/HDShim.o"
+  xcrun swiftc -parse-as-library -whole-module-optimization -emit-module -emit-object -module-name HiDPICore \
+    -emit-module-path "$out/HiDPICore.swiftmodule" -I "$out" \
+    Tests/LinuxCoreGraphics/Mock.swift scripts/check-panel/OfflinePanel.swift \
+    Sources/HiDPICore/{ColorProfile,DisplayCatalog,ScaleModel,StartupDefaults,HiDPIAvailability}.swift \
+    -o "$out/HiDPICore.o"
+  xcrun swiftc -parse-as-library -DHIDPI_OFFLINE -I "$out" \
+    Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift scripts/check-panel/Lifecycle.swift \
+    "$out/HiDPICore.o" "$out/HDShim.o" -framework IOKit -o "$out/check-panel-lifecycle"
+  nm -u "$out/check-panel-lifecycle" > "$out/symbols"
+  if grep -Eq '_(CGBeginDisplayConfiguration|CGConfigureDisplayWithDisplayMode|CGCompleteDisplayConfiguration|ColorSyncDeviceSetCustomProfiles)$' "$out/symbols"; then
+    echo 'Unexpected reference to display write APIs in offline panel test.' >&2
+    exit 1
+  fi
+  "$out/check-panel-lifecycle"
+  exit 0
+fi
 bin="$(swift build --show-bin-path)"
 if [[ -f "$bin/HiDPICore.o" ]]; then
   map="$PWD"/.build/out/Intermediates.noindex/GeneratedModuleMaps/HDShim.modulemap

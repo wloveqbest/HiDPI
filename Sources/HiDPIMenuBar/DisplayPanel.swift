@@ -132,7 +132,7 @@ private final class PickerButton: NSButton {
   required init?(coder: NSCoder) { fatalError() }
 
   private func updateAccessibility() {
-    let name = model.display?.name ?? "等待外接显示器"
+    let name = model.display?.name ?? "请连接外屏并设为主屏"
     setAccessibilityLabel(editor == nil ? name : "\(name) 默认设置")
     setAccessibilityHelp(saving ? "正在保存…" : editor?.hint)
   }
@@ -479,10 +479,10 @@ private final class PickerButton: NSButton {
       icon("ellipsis", center, headerY, size: 11, color: .labelColor)
       if let d = model.display {
         line(d.name, 41, headerY, 106, size: 13.5, weight: .semibold)
-        line(d.identity.mirrorsBuiltin ? "外接主屏" : "外接显示器", 148, headerY, 60,
+        line("外接主屏", 148, headerY, 60,
              size: 11, color: secondary, align: .right)
       } else {
-        line("等待外接显示器", 41, headerY, 166, size: 13, weight: .medium)
+        line("请连接外屏并设为主屏", 41, headerY, 166, size: 13, weight: .medium)
       }
     } else {
       line("默认设置", 60, headerY, Layout.width - 120, size: 13.5, weight: .semibold, align: .center)

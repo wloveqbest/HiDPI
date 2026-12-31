@@ -129,8 +129,17 @@ public struct ScaleOverride {
     let actual = try dictionary(data)
     let prefix = expected["scale-resolutions"] as? [Data] ?? []
     guard let entries = actual["scale-resolutions"] as? [Data],
-          entries.count > prefix.count, entries.starts(with: prefix),
-          entries.dropFirst(prefix.count).allSatisfy({ $0.count == 8 }) else { throw Failure.conflict }
+          entries.count > prefix.count, entries.starts(with: prefix) else { throw Failure.conflict }
+    // Existing third-party entries can have other formats. Only the suffix
+    // attributed to this app must be a sequence of new, doubled dimensions.
+    var seen = Set(prefix)
+    for entry in entries.dropFirst(prefix.count) {
+      guard entry.count == 8, seen.insert(entry).inserted else { throw Failure.conflict }
+      let width = entry.prefix(4).reduce(0) { $0 * 256 + Int($1) }
+      let height = entry.suffix(4).reduce(0) { $0 * 256 + Int($1) }
+      guard [width, height].allSatisfy({ $0.isMultiple(of: 2) && (320...4096).contains($0 / 2) })
+      else { throw Failure.conflict }
+    }
     expected["scale-resolutions"] = entries
     if expected["DisplayResolutionEnabled"] == nil { expected["DisplayResolutionEnabled"] = true }
     guard (expected as NSDictionary).isEqual(actual as NSDictionary) else { throw Failure.conflict }
