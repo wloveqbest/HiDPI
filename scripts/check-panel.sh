@@ -23,10 +23,10 @@ if [[ "${1:-}" == --offline ]]; then
   mkdir -p "$out"
   xcrun swiftc -parse-as-library -emit-module -emit-object -module-name HDShim \
     -emit-module-path "$out/HDShim.swiftmodule" scripts/check-panel/OfflineProfiles.swift -o "$out/HDShim.o"
-  xcrun swiftc -parse-as-library -whole-module-optimization -emit-module -emit-object -module-name HiDPICore \
+  xcrun swiftc -parse-as-library -whole-module-optimization -DHIDPI_OFFLINE -emit-module -emit-object -module-name HiDPICore \
     -emit-module-path "$out/HiDPICore.swiftmodule" -I "$out" \
     Tests/LinuxCoreGraphics/Mock.swift scripts/check-panel/OfflinePanel.swift \
-    Sources/HiDPICore/{ColorProfile,DisplayCatalog,ScaleModel,StartupDefaults,HiDPIAvailability}.swift \
+    Sources/HiDPICore/{ColorProfile,DisplayCatalog,DisplayWindow,ScaleModel,StartupDefaults,HiDPIAvailability}.swift \
     -o "$out/HiDPICore.o"
   xcrun swiftc -parse-as-library -DHIDPI_OFFLINE -I "$out" \
     Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift scripts/check-panel/Lifecycle.swift \

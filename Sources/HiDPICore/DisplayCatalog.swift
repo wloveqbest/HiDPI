@@ -1,7 +1,8 @@
-import CoreGraphics
 import Foundation
+#if !HIDPI_OFFLINE
+import CoreGraphics
+#endif
 #if os(macOS)
-import AppKit
 import IOKit.graphics
 #endif
 
@@ -65,16 +66,6 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
     return try ScaleOverride(vendor: vendor, product: product)
   }
 
-  #if os(macOS)
-  @MainActor public func center(_ window: NSWindow) {
-    guard let output = NSScreen.screens.first(where: {
-      ($0.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-    }) else { return }
-    let bounds = output.visibleFrame
-    window.setFrameOrigin(NSPoint(x: bounds.midX - window.frame.width / 2,
-                                  y: bounds.midY - window.frame.height / 2))
-  }
-  #endif
 }
 
 public struct DisplayFailure: LocalizedError {
