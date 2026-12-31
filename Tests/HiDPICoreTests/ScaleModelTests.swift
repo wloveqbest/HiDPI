@@ -139,6 +139,10 @@ struct ScaleModelTests {
     let logical = AirProfile.recommended
     let partial = AirMode(id: 3, size: logical, pixels: DesktopSize(3840, 1080), hz: 60)
     #expect(!partial.hiDPI)
+    #expect(!partial.isStandardScale)
+    #expect(partial.title == "1920×1080 非标准缩放 · 60 Hz")
+    #expect(mode(1, 60, false).title == "1920×1080 1× · 60 Hz")
+    #expect(mode(2, 60).title == "1920×1080 HiDPI · 60 Hz")
     let oversized = AirMode(id: 4, size: DesktopSize(Int.max, 1080), pixels: logical, hz: 60)
     #expect(!oversized.hiDPI)
     #expect(AirProfile.missing(in: [mode(1, 60, false)]).contains(logical))

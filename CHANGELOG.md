@@ -1,6 +1,21 @@
 # 更新日志
 
-## v2.0.2
+## v2.0.3
+
+本次公开更新包含 v2.0.2 的本地验证改动。可从 v2.0.0、v2.0.1 或 v2.0.2 升级。退出旧版，在原位置替换应用即可沿用已有偏好和登录项。
+
+- 整合显示操作的启动和收尾。激活一个档位失败后，继续检测之前等待的另一个档位。
+- 修复模式在重连前突然可用时可能被误判为失败的问题。只有确认驱动尚未被调用，才按已出现的档位继续核验。
+- 重连后遇到长时间卡顿会重新采样。超出时限的读数不能触发恢复或预览。
+- 非标准缩放会标明实际状态。无法可靠恢复原档位时暂停切换，仍可读取颜色。其他外屏可通过自定义入口选择系统已有的非常用 HiDPI 档位，补建仍限横向 H27T22C 主屏。
+- 当前档位缺少系统默认颜色记录时，保留草稿并提示重新检测。
+- “…”菜单中可查看版本号和系统“关于”窗口。优化系统图标、深浅色文字对比度、同名颜色文件提示和 15 秒预览进度条。
+
+**开源项目**　历史来源为 [BetterDummy OpenSource Edition](https://github.com/waydabber/BetterDisplay/tree/0aa8394a3c04762d41268fa9c35053ef24d1ef1e)。显示事件与菜单刷新参考 [MonitorControl](https://github.com/MonitorControl/MonitorControl/blob/21f88557399d53ef389e5169558684f7beee6981/MonitorControl/Support/AppDelegate.swift#L132-L164)，模式选择参考 [Fuji](https://github.com/uffelman/Fuji/blob/deb1d06249ae99fcab1f08dcd1b95df86203e8f2/Fuji/DisplayManager.swift#L304-L344)，镜像关系处理参考 [displayplacer](https://github.com/jakehilborn/displayplacer/blob/c23026eb3d73000eb1a14b45d82fd6dd08c921f5/src/DisplayPlacer.c#L350-L372)。详见[开源项目与署名](https://github.com/wloveqbest/HiDPI/blob/v2.0.3/NOTICE.md)。
+
+**测试范围**　已在 M1 Mac 上运行核心测试、离线面板与 H27T22C 实屏只读检查。未实测换档、断连、显示配置或颜色写入、注销或重启。软件重连为实验功能。应用采用临时签名，未经 Apple 公证。
+
+## v2.0.2（本地验证版）
 
 - 右上角“…”菜单直接显示当前版本，点“关于 HiDPI”打开 macOS 原生关于窗口。菜单栏图标的悬停提示也会显示版本。
 - 主面板和默认设置页统一采用系统符号、分组和原生控件。增强深浅色文字对比度，保留原位滑动和紧凑尺寸。画面预览时，系统进度条显示距自动恢复还剩多少时间。

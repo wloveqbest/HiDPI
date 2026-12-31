@@ -3,6 +3,26 @@ import Foundation
 /// A one-shot cycle. After trying to disable, always make a bounded attempt to
 /// enable the same panel, even if the driver returned an error or the UI died.
 public enum ActivationCycle {
+  /// A mode can appear after installation but before either preflight. A
+  /// launch error or exit 3 means the driver was never called. Only in
+  /// those cases may a fresh read replace the failed launch. A nil return
+  /// still requires read-only stabilization, never a session restore.
+  @MainActor public static func startIfNeeded(
+    available: () throws -> Bool,
+    launch: () async throws -> HelperRunner.Result
+  ) async throws -> HelperRunner.Result? {
+    if try available() { return nil }
+    let result: HelperRunner.Result
+    do {
+      result = try await launch()
+    } catch {
+      if try available() { return nil }
+      throw error
+    }
+    if result.exitCode == 3, try available() { return nil }
+    return result
+  }
+
   public enum Outcome: Equatable {
     case completed, rejected, panelChanged, failedToDisable(Int32), failedToEnable(Int32)
   }

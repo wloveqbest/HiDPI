@@ -156,6 +156,9 @@ import QuartzCore
     guard panel.editor == nil, case .endEditing = actions.first, actions.count == 1 else {
       throw DisplayFailure("快捷键打开后无法原位返回。")
     }
+    #if HIDPI_OFFLINE
+    try checkScaleControls(shortcut)
+    #endif
     actions.removeAll()
     let mainRates = model.choices(.rate).compactMap { row -> Int? in
       guard case .select(let selected)? = row.action else { return nil }
@@ -408,6 +411,83 @@ import QuartzCore
   }
 
   #if HIDPI_OFFLINE
+  @MainActor static func checkScaleControls(_ shortcut: NSEvent) throws {
+    let original = MockScreen.s
+    let fixture = MockScreen()
+    MockScreen.s = fixture
+    defer {
+      MockScreen.s = original
+      precondition(fixture.logs.isEmpty, "Unexpected display write from scale controls")
+    }
+    var actions = [PanelAction]()
+    func makePanel() throws -> DisplayPanel {
+      let id = DisplayIdentity(fixture.mainID)
+      guard let mode = DisplayCatalog.read(id.id), let color = ColorProfileCatalog.current(displayID: id.id) else {
+        throw DisplayFailure("无法读取模拟外屏。")
+      }
+      let screen = PanelModel.Screen(name: "Fixture", identity: id, current: mode, profile: color)
+      let model = PanelModel(display: screen, awake: false, login: false, pending: nil)
+      return DisplayPanel(model: model) { actions.append($0) }
+    }
+    fixture.current = fixture.expanded.first { $0.ioDisplayModeID == 6 } // 3×
+    let unusual = try makePanel()
+    guard let density = unusual.subviews.first(where: { $0 is NSSwitch && $0.tag == 0 }) as? NSSwitch,
+          !density.isEnabled, density.toolTip?.contains("非标准缩放") == true,
+          !unusual.performKeyEquivalent(with: shortcut), unusual.editor == nil,
+          !unusual.makeMenu(.more).items.contains(where: { $0.title == "默认设置" || $0.title.hasPrefix("切回") }),
+          unusual.model.display?.freshCatalog() == nil, actions.isEmpty else {
+      throw DisplayFailure("非标准缩放仍允许切换档位或编辑默认设置。")
+    }
+    for picker in [Picker.resolution, .rate] {
+      let rows = unusual.makeMenu(picker).items
+      guard rows.first?.title.contains("非标准缩放") == true,
+            rows.filter(\.isEnabled).map(\.title) == ["重新检测显示器"] else {
+        throw DisplayFailure("非标准缩放时应说明原因并允许重新检测。")
+      }
+    }
+    unusual.makeMenu(.profile).performActionForItem(at: 0)
+    guard actions.count == 1, case .profile(nil) = actions.first else {
+      throw DisplayFailure("非标准缩放不应禁止颜色控制。")
+    }
+    actions.removeAll()
+
+    fixture.current = fixture.original
+    fixture.model = 0x1234
+    let other = try makePanel()
+    let label = "自定义 HiDPI…"
+    guard !other.makeMenu(.resolution).items.contains(where: { $0.title == label }) else {
+      throw DisplayFailure("其他外屏没有非常用档位时不应提供补建入口。")
+    }
+    fixture.expanded.append(.init(49, 1720, 720, 2, 75))
+    let extra = other.makeMenu(.resolution)
+    guard let index = extra.items.firstIndex(where: { $0.title == label && $0.isEnabled }),
+          let catalog = other.model.display?.freshCatalog(), !catalog.screen.supportsStartup,
+          let target = catalog.choices(DesktopSize(1720, 720)).first,
+          PreviewRequest(catalog, target: target).canStart(in: catalog) else {
+      throw DisplayFailure("其他主屏应仅允许预览已有的非常用 HiDPI 档位。")
+    }
+    for row in other.model.choices(.resolution) {
+      if case .add? = row.action { throw DisplayFailure("其他主屏不应显示补建操作。") }
+    }
+    extra.performActionForItem(at: index)
+    guard actions.count == 1, case .custom = actions.first else { throw DisplayFailure("自定义入口回调错误。") }
+
+    // Keep the current mode readable while its handle disappears from both
+    // lists. Reopening the menu after it returns must recover without a restart.
+    fixture.expanded.removeAll { $0 === fixture.original }
+    fixture.ordinary.removeAll { $0 === fixture.original }
+    guard other.model.display?.freshCatalog() == nil,
+          case .refresh? = other.model.choices(.resolution).first?.action,
+          other.makeMenu(.profile).items.first?.isEnabled == true else {
+      throw DisplayFailure("模式列表不完整时应暂停换档并保留颜色控制。")
+    }
+    fixture.ordinary.append(fixture.original)
+    guard other.makeMenu(.resolution).items.contains(where: { $0.title == label }) else {
+      throw DisplayFailure("模式列表恢复后未重新开放已有档位。")
+    }
+    print("Scale controls OK · nonstandard readout, colors, existing 2× only, transient missing mode")
+  }
+
   @MainActor static func checkColorDrafts(_ catalog: DisplayCatalog, screen: PanelModel.Screen) throws {
     let p3 = DisplayColor.directory + "/Display P3.icc"
     func saved(_ color: StartupColor) -> StartupDefaults {
@@ -432,6 +512,19 @@ import QuartzCore
       guard editor.draft.color == .unchanged, editor.canSave else {
         throw DisplayFailure("颜色未知时“使用当前设置”不应推断系统默认颜色。")
       }
+    }
+    let partial = StartupEditor(catalog: catalog, profile: DisplayColor(factory: nil, custom: p3),
+                                saved: saved(.system), login: true)
+    guard !partial.canSave, partial.hint.contains("系统默认颜色不可用") else {
+      throw DisplayFailure("缺少工厂颜色记录时不应允许在当前档位重置颜色。")
+    }
+    partial.change(.rate(60000))
+    guard partial.canSave, partial.hint.contains("预览") else {
+      throw DisplayFailure("不同档位应在预览后重新读取工厂颜色。")
+    }
+    partial.change(.current)
+    guard partial.canSave, partial.draft.color == .file(p3) else {
+      throw DisplayFailure("工厂颜色记录缺失不应阻止保留当前自定颜色。")
     }
     let first = "/fixture/a/Display P3.icc", second = "/fixture/b/Display P3.icc"
     let active = DisplayColor(factory: nil, custom: first)

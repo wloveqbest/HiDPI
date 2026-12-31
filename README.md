@@ -5,7 +5,7 @@
 
 轻量的 macOS 菜单栏工具。在一块外接屏上切换分辨率、刷新率和颜色描述文件，并为下次登录保存一套默认设置。
 
-**源码版本 v2.0.2** · [下载已发布版本（Apple 芯片）](https://github.com/wloveqbest/HiDPI/releases/latest) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md) · [代码审查与验证](docs/review-2.0.2.md)
+**源码版本 v2.0.3** · [下载 HiDPI v2.0.3（Apple 芯片）](https://github.com/wloveqbest/HiDPI/releases/download/v2.0.3/HiDPI-2.0.3.dmg) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md) · [代码审查与验证](docs/review-2.0.3.md) · [开源项目与署名](NOTICE.md)
 
 <p>
   <picture>
@@ -58,9 +58,15 @@ dist/HiDPI.app/Contents/MacOS/hidpi-cli version
 dist/HiDPI.app/Contents/MacOS/hidpi --inspect-helper
 ```
 
-构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.2.dmg`。上述离线检查无需外屏。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 读取实际模式、检查面板并模拟合并配置。Linux 上使用 `swift test` 运行核心与模拟显示器测试。
+构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.3.dmg`。上述离线检查无需外屏。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 读取实际模式、检查面板并模拟合并配置。Linux 上使用 `swift test` 运行核心与模拟显示器测试。
 
 v2 的公开命令行只提供只读查询，保留 `list`、`modes`、`version`，新增 `report`、`check`、`plan`。旧版的写入命令和添加档位脚本已移除，切换、预览和补建统一由菜单栏确认。
+
+## 开源项目与署名
+
+历史来源为 [BetterDummy OpenSource Edition](https://github.com/waydabber/BetterDisplay/tree/0aa8394a3c04762d41268fa9c35053ef24d1ef1e)。显示事件与菜单刷新参考 [MonitorControl](https://github.com/MonitorControl/MonitorControl/blob/21f88557399d53ef389e5169558684f7beee6981/MonitorControl/Support/AppDelegate.swift#L132-L164)，模式选择参考 [Fuji](https://github.com/uffelman/Fuji/blob/deb1d06249ae99fcab1f08dcd1b95df86203e8f2/Fuji/DisplayManager.swift#L304-L344)，镜像关系处理参考 [displayplacer](https://github.com/jakehilborn/displayplacer/blob/c23026eb3d73000eb1a14b45d82fd6dd08c921f5/src/DisplayPlacer.c#L350-L372)。
+
+v2 不依赖第三方 Swift 包，未集成上述项目的应用程序或商业版 BetterDisplay。各项目的具体用途、参考版本、许可证及构建工具见 [NOTICE.md](NOTICE.md)。安装包也附带该文件。
 
 ## 许可
 

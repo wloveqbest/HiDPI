@@ -52,6 +52,20 @@ final class Catalog: XCTestCase {
       XCTAssertNil(DisplayCatalog(c.screen))
     }
   }
+  func testNonstandardCurrentModeIsReadableButCannotSupplyARestoreHandle() throws {
+    m.current = try XCTUnwrap(m.expanded.first { $0.ioDisplayModeID == 6 })
+    let c = catalog
+    let target = try XCTUnwrap(c.quickMode(c.current.size))
+    XCTAssertEqual(c.current.pixels, DesktopSize(6144, 3456))
+    XCTAssertTrue(c.report.contains("当前 2048×1152 非标准缩放 · 60 Hz · 渲染 6144×3456"))
+    XCTAssertFalse(c.contains(c.current))
+    XCTAssertFalse(c.listsCurrentRendering)
+    XCTAssertFalse(PreviewRequest(c, target: target).canStart(in: c))
+    for session in [false, true] {
+      XCTAssertThrowsError(try c.switchTo(target, keepForSession: session, expecting: c.current))
+    }
+    XCTAssertTrue(m.logs.isEmpty)
+  }
   func testOverlappingListsKeepFirstHandleAndFullModeIdentity() throws {
     let first = CGDisplayMode(42, 1920, 1080, 2, 60)
     let fractional = CGDisplayMode(42, 1920, 1080, 2, 59.94)

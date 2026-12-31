@@ -155,6 +155,43 @@ struct ActivationCheckTests {
     #expect(recovery.observe(modes, current: before, now: 9.70) == .ready(target))
   }
 
+  @Test func latePollCannotStartPreviewOrRestoreEvenWithIdenticalModes() {
+    let before = mode(1, home, 75), reset = mode(2, home, 60), target = mode(3, requested, 75)
+    let modes = [before, reset, target]
+    for current in [before, reset] {
+      for (first, last) in [(0.35, 60.0), (8.75, 9.10)] {
+        var recovery = ActivationRecovery(original: before, requested: requested, attemptedReconnect: true, now: 0)
+        #expect(recovery.observe(modes, current: current, now: first) == .waiting)
+        #expect(recovery.observe(modes, current: current, now: last) == .originalUnavailable)
+      }
+    }
+    var missing = ActivationRecovery(original: before, requested: requested, attemptedReconnect: true, now: 0)
+    #expect(missing.observe([before], current: before, now: 8.75) == .waiting)
+    #expect(missing.observe([before], current: before, now: 9.10) == .targetUnavailable)
+  }
+
+  @Test func stallRequiresTwoFreshObservationsWithoutExtendingTheDeadline() {
+    let before = mode(1, home, 75), reset = mode(2, home, 60), target = mode(3, requested, 75)
+    let modes = [before, reset, target]
+    var recovery = ActivationRecovery(original: before, requested: requested, attemptedReconnect: true, now: 0)
+    #expect(recovery.observe(modes, current: reset, now: 0.35) == .waiting)
+    #expect(recovery.observe(modes, current: reset, now: 8.65) == .waiting)
+    #expect(recovery.observe(modes, current: reset, now: 9.00) == .restore(before))
+    #expect(recovery.observe(modes, current: before, now: 9.35) == .waiting)
+    #expect(recovery.observe(modes, current: before, now: 10.85) == .waiting)
+    #expect(recovery.observe(modes, current: before, now: 11.20) == .originalUnavailable)
+
+    var preview = ActivationRecovery(original: before, requested: requested, attemptedReconnect: false, now: 0)
+    #expect(preview.observe(modes, current: before, now: 0.35) == .waiting)
+    #expect(preview.observe(modes, current: before, now: 2.00) == .waiting)
+    #expect(preview.observe(modes, current: before, now: 2.35) == .ready(target))
+
+    var settled = ActivationRecovery(original: before, requested: requested, attemptedReconnect: true, now: 0)
+    #expect(settled.observe(modes, current: before, now: 0.35) == .waiting)
+    #expect(settled.observe(modes, current: before, now: 2.00) == .waiting)
+    #expect(settled.observe(modes, current: reset, now: 2.35) == .changedExternally)
+  }
+
   @Test func displayRenumberingRestartsVerificationWithoutGrantingAnotherRestore() {
     let before = mode(1, home, 75), reset = mode(2, home, 60), target = mode(3, requested, 75)
     let modes = [before, reset, target]

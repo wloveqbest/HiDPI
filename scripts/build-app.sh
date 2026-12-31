@@ -11,7 +11,7 @@ APP_NAME="HiDPI"
 BUNDLE_ID="pro.local.hidpi.air"
 VERSION="$(sed -n 's/^public let hidpiVersion = "\([0-9][0-9.]*\)"$/\1/p' Sources/HiDPICore/DisplayCatalog.swift)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式错误" >&2; exit 1; }
-BUILD=202
+BUILD=203
 DIST="$ROOT/dist"
 OUTPUT="$DIST/$APP_NAME.app"
 DMG="$APP_NAME-$VERSION.dmg"

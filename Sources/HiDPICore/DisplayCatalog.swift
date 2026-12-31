@@ -6,7 +6,7 @@ import CoreGraphics
 import IOKit.graphics
 #endif
 
-public let hidpiVersion = "2.0.2"
+public let hidpiVersion = "2.0.3"
 public let hidpiRelease = "HiDPI v\(hidpiVersion)"
 
 public struct DisplayIdentity: Codable, Equatable, Sendable {
@@ -95,8 +95,7 @@ public struct DisplayCatalog {
     var handles = Dictionary<AirMode, CGDisplayMode>(minimumCapacity: capacity)
     var groups: [DesktopSize: [AirMode]] = [:]
     for mode in [expanded, ordinary].joined() where mode.isUsableForDesktopGUI() {
-      guard let item = Self.describe(mode),
-            item.hiDPI || item.size == item.pixels, handles[item] == nil else { continue }
+      guard let item = Self.describe(mode), item.isStandardScale, handles[item] == nil else { continue }
       handles[item] = mode
       values.append(item)
       groups[item.size, default: []].append(item)

@@ -125,8 +125,7 @@ private final class PickerButton: NSButton {
       control.action = #selector(toggle(_:))
       control.setAccessibilityLabel(entry.name)
       if i == 0, let d = model.display {
-        control.toolTip = "当前渲染 \(d.current.pixels)"
-        control.setAccessibilityHelp(control.toolTip)
+        updateDensity(control, current: d.current)
       }
       addSubview(control)
     }
@@ -197,7 +196,7 @@ private final class PickerButton: NSButton {
   // The other two switches stay hidden, preserving any just-toggled state.
   private func beginEditingDefaults() {
     guard editor == nil, !saving, let d = model.display else { return }
-    guard d.identity.supportsStartup, let catalog = d.freshCatalog(), catalog.contains(d.current),
+    guard d.identity.supportsStartup, let catalog = d.freshCatalog(),
           ColorProfileCatalog.current(displayID: d.identity.id) == d.profile else { perform(.refresh); return }
     editor = StartupEditor(catalog: catalog, profile: d.profile, saved: d.saved ?? .standard, login: model.login)
     for control in switches where control.tag != 0 { control.isHidden = true }
@@ -254,7 +253,7 @@ private final class PickerButton: NSButton {
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     if event.type == .keyDown, event.charactersIgnoringModifiers == ",",
        event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-       model.display?.identity.supportsStartup == true {
+       model.display?.current.isStandardScale == true, model.display?.identity.supportsStartup == true {
       if !event.isARepeat, editor == nil, !trackingMenu { route(.editDefaults) }
       return true
     }
@@ -293,16 +292,25 @@ private final class PickerButton: NSButton {
     if leavingEditor { transitionToEditor(false) }
   }
 
+  private func updateDensity(_ control: NSSwitch, current: AirMode) {
+    control.isEnabled = !saving && current.isStandardScale && (editor?.densityEnabled ?? true)
+    if let draft = editor?.draft {
+      control.state = draft.hiDPI ? .on : .off
+      control.toolTip = "渲染 \(draft.hiDPI ? draft.size.doubled : draft.size)"
+    } else {
+      control.state = current.hiDPI ? .on : .off
+      control.toolTip = current.isStandardScale ? "当前渲染 \(current.pixels)"
+        : "非标准缩放，当前渲染 \(current.pixels)。请先在系统设置中切换到 1× 或 2×。"
+    }
+    control.setAccessibilityHelp(control.toolTip)
+  }
+
   private func refreshControls() {
     updateAccessibility()
     guard let d = model.display else { return }
     let size = editor?.draft.size ?? d.current.size
-    let high = editor?.draft.hiDPI ?? d.current.hiDPI
     if let density = switches.first(where: { $0.tag == 0 }) {
-      density.state = high ? .on : .off
-      density.isEnabled = !saving && (editor?.densityEnabled ?? true)
-      density.toolTip = "渲染 \(high ? size.doubled : size)"
-      density.setAccessibilityHelp(density.toolTip)
+      updateDensity(density, current: d.current)
     }
     if let editor, let save = editControls.first(where: { $0.action == #selector(saveDraft) }) {
       save.isEnabled = editor.canSave && !saving
@@ -517,8 +525,9 @@ private final class PickerButton: NSButton {
         icon("chevron.up.chevron.down", 225, y, size: 8.5, color: secondary, weight: .semibold)
       }
       let pixels = editor.map { $0.draft.hiDPI ? $0.draft.size.doubled.description : "1×" }
+      let current = d.current.hiDPI ? d.current.pixels.description : d.current.scaleLabel
       let frame = renderSizeFrame
-      line(pixels ?? (d.current.hiDPI ? d.current.pixels.description : "1×"), frame.minX, frame.midY, frame.width,
+      line(pixels ?? current, frame.minX, frame.midY, frame.width,
            size: 11, color: secondary, align: .right)
     }
     if let editor {

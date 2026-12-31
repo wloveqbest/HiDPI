@@ -83,18 +83,25 @@ public struct ActivationRecovery: Sendable {
   private let requested: DesktopSize?
   private var deadline: Double
   private var lastDisplayID: UInt32?
+  private var lastObservation: Double
+  // Polls are 350 ms apart. Allow one missed interval for enumeration jitter.
+  private static let maximumGap = 0.70
 
   public init(original: AirMode, requested: DesktopSize?, attemptedReconnect: Bool, now: Double) {
     policy = attemptedReconnect ? .mayRestore : .readOnly
     check = ActivationCheck(original: original, requested: requested)
     self.requested = requested
     deadline = now + 9
+    lastObservation = now
   }
 
   /// Supply monotonic uptime in seconds. A restore is issued at most once,
   /// and its pre-write samples cannot count toward post-write verification.
   public mutating func observe(_ modes: [AirMode], current: AirMode?, now: Double,
                                displayID: UInt32? = nil) -> Step {
+    guard now.isFinite, deadline.isFinite, now >= lastObservation else { return .originalUnavailable }
+    let consecutive = now > lastObservation && now <= lastObservation + Self.maximumGap
+    lastObservation = now
     let expired = now >= deadline
     let changed = current.map { !check.matchesOriginal($0) } ?? false
     if policy == .readOnly && current == nil { return .changedExternally }
@@ -111,15 +118,18 @@ public struct ActivationRecovery: Sendable {
     lastDisplayID = displayID
     let wasOriginal = check.lastWasOriginal
     let result = check.observe(modes, current: current, timedOut: expired)
-    // Two valid reads of the original desktop end the recovery window, even
-    // if its ID changed or the requested mode has not appeared. A later gap
-    // invalidates the preview samples but never grants another write.
+    // Two reads of the original desktop still revoke permission to restore
+    // even if a stall or a mode ID change prevents approving a preview.
     if policy != .readOnly && wasOriginal && check.lastWasOriginal { policy = .settled }
     switch result {
     case .waiting: return .waiting
     case .originalUnavailable: return .originalUnavailable
     case .unavailable: return .targetUnavailable
     case .ready(let mode):
+      // A late poll can still diagnose a missing target above, but cannot
+      // authorize a write or preview. After a stall, observe() has already
+      // saved this reading as the first sample of a new pair.
+      guard consecutive, now <= deadline else { return expired ? .originalUnavailable : .waiting }
       guard changed else { return .ready(mode) }
       guard policy == .mayRestore else { return expired ? .originalUnavailable : .waiting }
       policy = .verifying

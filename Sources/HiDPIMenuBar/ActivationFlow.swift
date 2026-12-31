@@ -53,14 +53,17 @@ enum ActivationFlow {
   static func activate(_ request: ActivationRequest) async throws -> (DisplayCatalog, AirMode) {
     var cycleFailure: Error?
     var attemptedReconnect = false
-    guard let live = request.currentPanel(), live.screen == request.screen,
-          live.current == request.original else {
-      throw DisplayFailure("授权期间外屏或原档位发生变化，未执行软件重连。")
-    }
-    // If macOS has already published the mode, no interruption is necessary.
-    if live.choices(request.size).isEmpty {
+    let cycle = try await ActivationCycle.startIfNeeded(available: {
+      guard let live = request.currentPanel(), live.screen == request.screen,
+            live.current == request.original, live.contains(request.original) else {
+        throw DisplayFailure("授权期间外屏或原档位发生变化，未执行软件重连。")
+      }
+      return !live.choices(request.size).isEmpty
+    }, launch: {
       try request.checkEligibility(requireInstalled: true)
-      let result = try await launch(request, inspectOnly: false)
+      return try await launch(request, inspectOnly: false)
+    })
+    if let result = cycle {
       // Only 0 (completed) and 1 (failed after attempting) prove that the
       // helper touched the connection. Never infer that from a signal/timeout.
       if result.exitCode == 3 { throw DisplayHelper.error(result) }

@@ -79,6 +79,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
   }
 
+  // One owner for the entire operation, including any follow-up preview.
+  // Screen notifications received while busy must be reconsidered on exit.
+  private func runDisplayTask(_ operation: @escaping @MainActor () async -> Void) {
+    guard !busy else { return }
+    busy = true
+    Task { @MainActor in
+      defer {
+        busyTitle = nil
+        busy = false
+        scheduleDetection()
+      }
+      await operation()
+    }
+  }
+
   private var pending: PendingActivation? {
     get { PendingActivation.read(UserDefaults.standard.data(forKey: pendingKey)) }
     set {
@@ -142,9 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         target = mode
         try catalog.switchTo(target, keepForSession: true, expecting: catalog.current)
       }
-      busy = true
-      Task { @MainActor in
-        defer { busy = false; scheduleDetection() }
+      runDisplayTask { [self] in
         do {
           try await DisplayHelper.verifyMode(screen, expected: target)
           try await applyColor(saved.color, screen: screen, expected: target)
@@ -174,11 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let screen = display.identity
     guard source.editor?.draft == draft else { return }
     let store = screen.startupStore
-    busy = true
     source.setSaving(true)
     startup.finish()
-    Task { @MainActor in
-      defer { busyTitle = nil; busy = false; scheduleDetection() }
+    runDisplayTask { [self] in
       do {
         guard screen.supportsStartup, let fresh = display.freshCatalog(),
               let target = draft.target(in: fresh.modes, current: fresh.current) else {
@@ -411,7 +422,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let alert = NSAlert()
     alert.alertStyle = .informational
     alert.messageText = "自定义 HiDPI"
-    alert.informativeText = "输入桌面分辨率，例如 2240×1260。\n已有的 HiDPI 模式可直接预览。"
+    alert.informativeText = catalog.screen.supportsStartup
+      ? "输入桌面分辨率，例如 2240×1260。\n已有的 HiDPI 模式可直接预览。"
+      : "输入桌面分辨率。此显示器只能预览系统已有的 HiDPI 档位。"
     let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 232, height: 24))
     input.alignment = .center
     input.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
@@ -432,7 +445,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       message("分辨率格式有误", "请输入宽度和高度，例如 1920×1080。")
       return
     }
-    guard let fresh = DisplayCatalog(catalog.screen), fresh.current == catalog.current else {
+    guard catalog.screen.isMainExternal, let fresh = DisplayCatalog(catalog.screen),
+          fresh.current == catalog.current, fresh.contains(fresh.current) else {
       message("显示状态已变化", "请重新选择分辨率。")
       return
     }
@@ -450,18 +464,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         message("此尺寸没有 HiDPI 档位", "请改选系统已提供的 HiDPI 尺寸。补建档位仅支持横向 H27T22C 主屏。")
         return
       }
-      busy = true
-      Task { await requestMode(catalog, size: requested) }
+      runDisplayTask { [self] in await requestMode(catalog, size: requested) }
     case .unsupported:
-      message("分辨率超出范围", "H27T22C 支持添加的宽度为 640–2560，高度为 360–1440。")
+      if catalog.screen.supportsStartup {
+        message("分辨率超出范围", "H27T22C 支持添加的宽度为 640–2560，高度为 360–1440。")
+      } else {
+        message("此尺寸没有 HiDPI 档位", "请选择系统已提供的 HiDPI 尺寸。")
+      }
     }
   }
 
   private func requestMode(_ catalog: DisplayCatalog, size: DesktopSize) async {
-    var startingActivation = false
-    defer {
-      if !startingActivation { busy = false; scheduleDetection() }
-    }
     do {
       let store = try catalog.screen.overrideStore()
       let plan = try store.plan(sizes: [(size.width, size.height)])
@@ -493,7 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       let choice = dialog.runModal()
       guard choice == .alertSecondButtonReturn || choice == .alertThirdButtonReturn else { return }
       guard let live = DisplayCatalog(catalog.screen), live.current == catalog.current,
-            live.choices(size).isEmpty else { throw DisplayFailure("显示状态已变化，请重新打开菜单。") }
+            live.contains(live.current), live.choices(size).isEmpty else {
+        throw DisplayFailure("显示状态已变化，请重新打开菜单。")
+      }
       _ = try catalog.screen.overrideStore()
       if blocker != nil || choice == .alertThirdButtonReturn {
         try store.install(plan)
@@ -508,21 +523,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       // An unrelated delayed activation must survive an immediate attempt.
       if pending?.matches(serial: catalog.screen.serial) == true, pending?.size == size { pending = nil }
       startup.finish()
-      startingActivation = true
       busyTitle = "正在激活 \(size) HiDPI…"
-      Task { @MainActor [self] in
-        do {
-          let (fresh, target) = try await ActivationFlow.activate(request)
-          busy = false
-          busyTitle = nil
-          preview(fresh, target, change: changeSet)
-        } catch {
-          busyTitle = "正在核对并恢复配置…"
-          let note = changeSet.undoNote()
-          message("未能激活 \(size) HiDPI", "\(error.localizedDescription)\n\n\(note)")
-          busyTitle = nil
-          busy = false
-        }
+      do {
+        let (fresh, target) = try await ActivationFlow.activate(request)
+        busyTitle = nil
+        await runPreview(fresh, target, change: changeSet)
+      } catch {
+        busyTitle = "正在核对并恢复配置…"
+        let note = changeSet.undoNote()
+        message("未能激活 \(size) HiDPI", "\(error.localizedDescription)\n\n\(note)")
       }
     } catch { message("无法添加 HiDPI", error.localizedDescription) }
   }
@@ -555,10 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   private func profile(_ display: PanelModel.Screen, path: String?) {
     startup.finish()
-    busyTitle = "正在核对显示器颜色…"
-    busy = true
-    Task { @MainActor in
-      defer { busyTitle = nil; busy = false; scheduleDetection() }
+    runDisplayTask { [self] in
+      busyTitle = "正在核对显示器颜色…"
       do {
         try await applyColor(path.map(StartupColor.file) ?? .system, screen: display.identity,
                              expected: display.current, manualSelection: display)
@@ -630,24 +637,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     return PreviewRequest(catalog, target: target, forStartup: forStartup)
   }
 
-  private func preview(_ catalog: DisplayCatalog, _ mode: AirMode, change: ActivationFlow.Change? = nil) {
+  private func preview(_ catalog: DisplayCatalog, _ mode: AirMode) {
     guard !busy, !catalog.current.sameRendering(as: mode) else { return }
     if let panel, panel.isShown { panel.close() }
     startup.finish()
+    runDisplayTask { [self] in await runPreview(catalog, mode) }
+  }
+
+  private func runPreview(_ catalog: DisplayCatalog, _ mode: AirMode,
+                          change: ActivationFlow.Change? = nil) async {
     let request = previewRequest(catalog, target: mode)
-    busy = true
-    Task { @MainActor in
-      defer { busy = false; scheduleDetection() }
-      do {
-        try await DisplayHelper.preview(request)
-      } catch let error as DisplayHelper.UnverifiedPreview {
-        // A confirmed or cancelled preview is not an activation failure.
-        let note = change?.receipt == nil ? "" : "\n已保留本次添加的显示模式。"
-        message("请核对当前画面", error.localizedDescription + note)
-      } catch {
-        let note = change.map { "\n\n" + $0.undoNote() } ?? ""
-        message("未能确认显示效果", error.localizedDescription + note)
-      }
+    do {
+      try await DisplayHelper.preview(request)
+    } catch let error as DisplayHelper.UnverifiedPreview {
+      // A confirmed or cancelled preview is not an activation failure.
+      let note = change?.receipt == nil ? "" : "\n已保留本次添加的显示模式。"
+      message("请核对当前画面", error.localizedDescription + note)
+    } catch {
+      let note = change.map { "\n\n" + $0.undoNote() } ?? ""
+      message("未能确认显示效果", error.localizedDescription + note)
     }
   }
 

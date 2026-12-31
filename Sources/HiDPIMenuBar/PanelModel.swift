@@ -52,8 +52,11 @@ struct Option {
     let current: AirMode
     let profile: DisplayColor?
 
+    /// A menu action needs an exact restore handle. Color controls query
+    /// the current mode independently and do not depend on that handle.
     func freshCatalog() -> DisplayCatalog? {
-      guard identity.isMainExternal, let catalog = DisplayCatalog(identity), catalog.current == current else { return nil }
+      guard current.isStandardScale, identity.isMainExternal, let catalog = DisplayCatalog(identity),
+            catalog.current == current, catalog.contains(current) else { return nil }
       return catalog
     }
     var saved: StartupDefaults? {
@@ -71,18 +74,19 @@ struct Option {
   func choices(_ picker: Picker) -> [Option] {
     if picker == .more {
       var rows: [Option] = []
+      let live = display?.freshCatalog()
       if let d = display, d.identity.supportsStartup {
-        rows.append(Option("默认设置", .editDefaults, tip: d.saved?.summary))
+        if live != nil { rows.append(Option("默认设置", .editDefaults, tip: d.saved?.summary)) }
         if let startupNote { rows.append(Option("启动时未完全应用，查看原因…", .startupInfo, tip: startupNote)) }
-        rows.append(.divider)
+        if !rows.isEmpty { rows.append(.divider) }
       }
       rows.append(Option("重新检测显示器", .refresh))
       if let d = display, d.current.size != AirProfile.recommended || !d.current.hiDPI,
-         let home = d.freshCatalog()?.choices(AirProfile.recommended).first {
+         let home = live?.choices(AirProfile.recommended).first {
         rows.append(Option("切回 1920×1080 HiDPI", .select(home)))
       }
       if let size = pending { rows.append(Option("取消等待 \(size)", .cancelWaiting)) }
-      if let d = display, let store = try? d.identity.overrideStore(), store.hasBackup {
+      if let live, let store = try? live.screen.overrideStore(), store.hasBackup {
         rows.append(Option("还原添加前的配置…", .restore))
       }
       return rows + [.divider, Option("关于 HiDPI", .about, detail: "v\(hidpiVersion)", tip: hidpiRelease),
@@ -104,14 +108,18 @@ struct Option {
                       tip: row.path ?? "恢复显示器的默认颜色")
       } + [.divider, Option("选取其他描述文件…", .chooseProfile)]
     }
-    guard let c = d.freshCatalog(), c.contains(d.current) else { return stale }
+    guard d.current.isStandardScale else {
+      return [Option("非标准缩放，请先在系统设置中切换到 1× 或 2×", nil),
+              Option("重新检测显示器", .refresh)]
+    }
+    guard let c = d.freshCatalog() else { return stale }
     if picker == .rate {
       return AirProfile.ratesForMenu(c.choices(d.current.size, hiDPI: d.current.hiDPI)).map {
         let match = saved?.size == $0.size && saved?.hiDPI == $0.hiDPI && saved?.milliHz == $0.milliHz
         return Option($0.rateText, .select($0), checked: $0.sameRendering(as: d.current), isDefault: match)
       }
     }
-    let allowCustom = (try? d.identity.overrideStore()) != nil
+    let canAdd = (try? d.identity.overrideStore()) != nil
     var rows = AirProfile.commonSizes.map { size in
       let mode = c.quickMode(size)
       let kind = c.availability(of: mode)
@@ -119,13 +127,16 @@ struct Option {
       // This picker changes desktop size. Reselecting the checked 1× row must
       // not implicitly enable 2×. The adjacent label describes availability.
       let target = current ? d.current : mode
-      let action = target.map(PanelAction.select) ?? (allowCustom ? .add(size) : nil)
+      let action = target.map(PanelAction.select) ?? (canAdd ? .add(size) : nil)
       let tip = kind.detail + (mode.map { "\n渲染 \($0.pixels) · \($0.rateText)" } ?? "")
       let hint = current && !d.current.hiDPI ? "当前为 1×。请使用“启用 HiDPI”开关。\n" + tip : tip
       return Option(size.description, action, checked: current, isDefault: size == saved?.size,
                     detail: kind.rawValue, tip: hint)
     }
-    if allowCustom { rows += [.divider, Option("自定义 HiDPI…", .custom)] }
+    // Other main displays can still preview existing non-preset 2× modes.
+    if canAdd || c.modes.contains(where: { $0.hiDPI && !AirProfile.commonSizes.contains($0.size) }) {
+      rows += [.divider, Option("自定义 HiDPI…", .custom, tip: canAdd ? nil : "仅使用系统已有的 HiDPI 档位")]
+    }
     return rows
   }
 

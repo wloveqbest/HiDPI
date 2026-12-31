@@ -194,6 +194,13 @@ extension StartupDefaults {
       hint = "此刷新率不可用，请重新选择"
       return
     }
+    // A partial ColorSync record may expose the custom selection alone.
+    // Another timing gets its own record and is checked after its preview.
+    if draft.color == .system, target.sameRendering(as: catalog.current),
+       profile?.update(to: nil) == .missingFactory {
+      hint = "系统默认颜色不可用，请重新检测"
+      return
+    }
     canSave = true
     if !target.sameRendering(as: catalog.current) { hint = "先预览 15 秒，确认后保存" }
     else if !login { hint = "保存后应用。开机自启已关闭" }

@@ -32,6 +32,17 @@ public struct AirMode: Codable, Hashable, Sendable {
     return pixels == size.doubled
   }
 
+  // CoreGraphics can report other render ratios. Keep those readable, but
+  // never classify them as 1× or offer to restore them as ordinary modes.
+  public var isStandardScale: Bool {
+    hiDPI || (size.width > 0 && size.height > 0 && pixels == size)
+  }
+
+  public var scaleLabel: String {
+    guard isStandardScale else { return "非标准缩放" }
+    return hiDPI ? "HiDPI" : "1×"
+  }
+
   /// Use for deciding whether a switch is needed. Catalog handles still use
   /// full equality because WindowServer can reassign mode IDs.
   public func sameRendering(as other: AirMode) -> Bool {
@@ -47,7 +58,7 @@ public struct AirMode: Codable, Hashable, Sendable {
     while fraction.last == "0" { fraction.removeLast() }
     return "\(whole).\(fraction) Hz"
   }
-  public var title: String { "\(size) \(hiDPI ? "HiDPI" : "1×") · \(rateText)" }
+  public var title: String { "\(size) \(scaleLabel) · \(rateText)" }
 }
 
 /// A missing 2× mode needs an override, never a silent switch to 1×.

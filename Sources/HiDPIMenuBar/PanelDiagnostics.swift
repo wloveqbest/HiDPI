@@ -48,7 +48,7 @@ extension AppDelegate {
     more.performActionForItem(at: index)
     guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于菜单操作未送达。") }
     print("About menu OK ·", hidpiRelease)
-    guard let d = model.display, d.identity.isTarget else { return }
+    guard let d = model.display, d.identity.supportsStartup, d.current.isStandardScale else { return }
     let resolutions = view.makeMenu(.resolution)
     for (i, size) in AirProfile.commonSizes.enumerated() {
       guard let row = resolutions.item(at: i), row.title.hasPrefix(size.description), row.isEnabled else {
