@@ -3,10 +3,10 @@
 # 用 GitHub API 创建/复用 Release 并上传附件（不依赖 gh CLI）
 #
 # 用法:
-#   ./scripts/publish-release.sh v2.0.0 dist/HiDPI-2.0.0.dmg
+#   ./scripts/publish-release.sh v2.0.1 dist/HiDPI-2.0.1.dmg
 #
 # 可选环境变量:
-#   OWNER=wloveqbest   REPO=HiDPI   NAME="HiDPI v2.0.0"
+#   OWNER=wloveqbest   REPO=HiDPI   NAME="HiDPI v2.0.1"
 #
 set -euo pipefail
 
@@ -20,14 +20,16 @@ NAME="${NAME:-HiDPI $TAG}"
 
 : "${GITHUB_TOKEN:?请先 export GITHUB_TOKEN=<有 repo 权限的 token>}"
 
-if [ ! -f "$ASSET" ]; then
-  echo "找不到文件: $ASSET" >&2
+if [[ ! -s "$ASSET" || "$(basename "$ASSET")" != "HiDPI-${TAG#v}.dmg" ]]; then
+  echo "请提供与标签对应的 HiDPI-${TAG#v}.dmg" >&2
   exit 1
 fi
 
 API="https://api.github.com/repos/$OWNER/$REPO"
 AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json")
 
+# Never create a tag implicitly on the default branch.
+curl -fsS "${AUTH[@]}" "$API/git/ref/tags/$TAG" >/dev/null
 echo "==> 查询是否已有 release: $TAG"
 RELEASE_ID=$(curl -sS "${AUTH[@]}" "$API/releases/tags/$TAG" | python3 -c "
 import sys, json
@@ -45,8 +47,9 @@ if [ -z "$RELEASE_ID" ]; then
   {
     if [ -f CHANGELOG.md ]; then
       # 取 CHANGELOG 中该 tag 的段落（去掉首个标题行）
-      awk -v tag="## $TAG" 'index($0, tag) == 1 {flag=1; next} /^## / {flag=0} flag' CHANGELOG.md | sed '/^$/N;/^\n$/D'
+      awk -v tag="## $TAG" '$0 == tag {flag=1; next} /^## / {flag=0} flag' CHANGELOG.md
     fi
+    printf '\n**SHA-256**　`%s`\n' "$(shasum -a 256 "$ASSET" | cut -d' ' -f1)"
   } > "$BODY_FILE"
 
   RESPONSE=$(curl -sS "${AUTH[@]}" -X POST "$API/releases" \

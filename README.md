@@ -5,7 +5,7 @@
 
 轻量的 macOS 菜单栏工具。在一块外接屏上切换分辨率、刷新率和颜色描述文件，并为下次登录保存一套默认设置。
 
-[**下载 HiDPI v2.0.0 · Apple 芯片**](https://github.com/wloveqbest/HiDPI/releases/download/v2.0.0/HiDPI-2.0.0.dmg) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md)
+[**下载 HiDPI v2.0.1 · Apple 芯片**](https://github.com/wloveqbest/HiDPI/releases/download/v2.0.1/HiDPI-2.0.1.dmg) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md) · [代码审查与验证](docs/review-2.0.1.md)
 
 <p>
   <picture>
@@ -21,14 +21,16 @@
 
 ## 适用设备
 
-适合只使用一台外接显示器的 Apple 芯片 Mac，尤其是拆除内屏的 M1 MacBook Air。应用部署目标为 macOS 12 及以上，主要验证环境为 macOS 27.3.1 和 H27T22C。
+适合只使用一台外接显示器的 Apple 芯片 Mac，尤其是拆除内屏的 M1 MacBook Air。应用部署目标为 macOS 12 及以上。请将外接显示器设为主屏，内建屏作为主屏时，菜单仅保留常亮、自启等通用功能。
 
 **登录时恢复显示设置、补建档位和实验性软件重连仅适用于横向 H27T22C（4d67:2753）。** 其他外屏可按系统实际提供的模式使用基本控制。仅显示外接主屏的操作面板，不提供多屏管理。
 
 ## 安装与升级
 
+**从 2.0.0 升级**　先在“…”中退出旧版，再替换应用并重新打开。已有默认设置和登录项继续沿用。新版更新了预览进程的通信方式，覆盖安装后仍在运行的旧进程需要退出。
+
 1. 打开 DMG，把 `HiDPI.app` 拖入“应用程序”。也可以放入个人目录 `~/Applications/`。
-2. 首次打开时在菜单栏找到显示器图标。应用使用本机临时签名，未经 Apple 公证。请先确认下载来源和[发布页](https://github.com/wloveqbest/HiDPI/releases/tag/v2.0.0)上的 SHA-256。
+2. 首次打开时在菜单栏找到显示器图标。应用使用本机临时签名，未经 Apple 公证。请先确认下载来源和[发布页](https://github.com/wloveqbest/HiDPI/releases/tag/v2.0.1)上的 SHA-256。
 3. 从 **HiDPI Air 1.x** 升级时，请先退出 Air，再打开 HiDPI。原来的偏好设置和自启选择会保留。若原先启用了自启，应用会把登录项更新到新路径。
 4. 从 **HiDPI v1.0.0** 升级时，请先在旧版关闭自启并退出。需要保留旧程序时，将新旧两份同名应用放在不同目录。v2 不修改 v1.0.0 的独立登录项。
 
@@ -48,11 +50,13 @@
 
 ```bash
 swift test --disable-xctest
+bash scripts/check-panel.sh --offline
 bash scripts/build-app.sh
 dist/HiDPI.app/Contents/MacOS/hidpi-cli version
+dist/HiDPI.app/Contents/MacOS/hidpi --inspect-helper
 ```
 
-构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.0.dmg`。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 检查面板、登录项迁移及模拟写入。Linux 上使用 `swift test` 运行模拟显示器测试。
+构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.1.dmg`。上述离线检查无需外屏。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 读取实际模式、检查面板并模拟合并配置。Linux 上使用 `swift test` 运行核心与模拟显示器测试。
 
 v2 的公开命令行只提供只读查询，保留 `list`、`modes`、`version`，新增 `report`、`check`、`plan`。旧版的写入命令和添加档位脚本已移除，切换、预览和补建统一由菜单栏确认。
 
