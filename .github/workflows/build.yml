@@ -5,7 +5,7 @@ on:
       macos:
         description: Apple Silicon runner
         type: choice
-        options: [macos-15, macos-26, macos-latest]
+        options: [macos-15, macos-26, macos-latest, xcode-27]
         default: macos-15
   pull_request:
   push:
