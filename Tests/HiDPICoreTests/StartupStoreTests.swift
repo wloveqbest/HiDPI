@@ -19,6 +19,36 @@ struct StartupStoreTests {
     #expect(PendingActivation.read(try JSONEncoder().encode(invalid)) == nil)
     #expect(PendingActivation.read(Data()) == nil)
   }
+
+  @Test func manualPreviewOnlyConsumesTheMatchingDeferredHiDPI() {
+    let wanted = DesktopSize(1680, 1050)
+    let request = PendingActivation(size: wanted, serial: 40)
+    let high = AirMode(id: 1, size: wanted, pixels: wanted.doubled, hz: 60)
+    let low = AirMode(id: 2, size: wanted, pixels: wanted, hz: 60)
+    let other = AirProfile.recommended
+    #expect(request.matches(high, serial: 40))
+    #expect(!request.matches(high, serial: 41))
+    #expect(!request.matches(low, serial: 40))
+    #expect(!request.matches(AirMode(id: 3, size: other, pixels: other.doubled, hz: 60), serial: 40))
+    #expect(!PendingActivation(size: wanted, serial: nil).matches(high, serial: 0))
+  }
+
+  @Test func deferredModeHasBoundedRetriesWithoutRestartingLogin() {
+    let request = PendingActivation(size: DesktopSize(1680, 1050), serial: 40)
+    var login = StartupMode()
+    login.finish()
+    var window = PendingActivation.RetryWindow()
+    let ignored = [window.retryAfterMiss(nil, serial: 40), window.retryAfterMiss(request, serial: 41)]
+    #expect(ignored == [false, false])
+    let attempts = (0..<6).map { _ in window.retryAfterMiss(request, serial: 40) }
+    #expect(attempts == [true, true, true, true, false, false])
+    window = .init() // Display change or wake.
+    let resumed = [request, nil].map { window.retryAfterMiss($0, serial: 40) }
+    #expect(resumed == [true, false])
+    #expect(login.isFinished)
+    #expect(!login.needsDetection(hasPending: false))
+  }
+
   private final class CorruptingDefaults: UserDefaults {
     var failNextWrite = false
 

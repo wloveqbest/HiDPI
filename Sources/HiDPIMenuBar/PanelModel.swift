@@ -4,7 +4,7 @@ import HiDPICore
 enum PanelAction {
   case select(AirMode), add(DesktopSize), custom, profile(String?), chooseProfile
   case editDefaults, draft(StartupEditor.Change), chooseDraftFile, endEditing, saveDefaults(StartupDefaults)
-  case startupInfo, awake(Bool), login(Bool), density(Bool), restore, cancelWaiting, quit, refresh
+  case startupInfo, awake(Bool), login(Bool), density(Bool), restore, cancelWaiting, about, quit, refresh
 
   var menuSymbol: String? {
     switch self {
@@ -12,7 +12,7 @@ enum PanelAction {
     case .refresh: return "arrow.clockwise"
     case .select: return "display"
     case .restore: return "arrow.uturn.backward"
-    case .startupInfo: return "info.circle"
+    case .startupInfo, .about: return "info.circle"
     case .cancelWaiting: return "xmark.circle"
     case .quit: return "power"
     default: return nil
@@ -60,7 +60,7 @@ struct Option {
       guard identity.supportsStartup else { return nil }
       return try? identity.startupStore.load()
     }
-    var profileName: String { profile?.displayName ?? "读取失败" }
+    var profileName: String { profile?.profileLabel ?? "读取失败" }
   }
   let display: Screen?
   var awake: Bool
@@ -85,7 +85,8 @@ struct Option {
       if let d = display, let store = try? d.identity.overrideStore(), store.hasBackup {
         rows.append(Option("还原添加前的配置…", .restore))
       }
-      return rows + [.divider, Option("退出 HiDPI", .quit)]
+      return rows + [.divider, Option("关于 HiDPI", .about, detail: "v\(hidpiVersion)", tip: hidpiRelease),
+                     Option("退出 HiDPI", .quit)]
     }
     guard let d = display else { return [] }
     let stale = [Option("显示状态已变化，请重新检测", .refresh)]
@@ -100,7 +101,7 @@ struct Option {
       return rows.map { row in
         let match = saved?.color == (row.path.map(StartupColor.file) ?? .system)
         return Option(row.name, .profile(row.path), checked: row.checked, isDefault: match,
-                      tip: row.path == nil ? "恢复显示器的默认颜色" : nil)
+                      tip: row.path ?? "恢复显示器的默认颜色")
       } + [.divider, Option("选取其他描述文件…", .chooseProfile)]
     }
     guard let c = d.freshCatalog(), c.contains(d.current) else { return stale }

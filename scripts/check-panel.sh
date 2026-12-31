@@ -29,7 +29,7 @@ if [[ "${1:-}" == --offline ]]; then
     Sources/HiDPICore/{ColorProfile,DisplayCatalog,DisplayWindow,ScaleModel,StartupDefaults,HiDPIAvailability}.swift \
     -o "$out/HiDPICore.o"
   xcrun swiftc -parse-as-library -DHIDPI_OFFLINE -I "$out" \
-    Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift scripts/check-panel/Lifecycle.swift \
+    Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
     "$out/HiDPICore.o" "$out/HDShim.o" -framework IOKit -o "$out/check-panel-lifecycle"
   nm -u "$out/check-panel-lifecycle" > "$out/symbols"
   if grep -Eq '_(CGBeginDisplayConfiguration|CGConfigureDisplayWithDisplayMode|CGCompleteDisplayConfiguration|ColorSyncDeviceSetCustomProfiles)$' "$out/symbols"; then
@@ -50,7 +50,7 @@ else
   modules="$bin/Modules"
 fi
 xcrun swiftc -parse-as-library -I "$modules" -Xcc "-fmodule-map-file=$map" \
-  Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift scripts/check-panel/Lifecycle.swift \
+  Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
   "${objects[@]}" -framework IOKit -framework ColorSync -o .build/check-panel-lifecycle
 .build/check-panel-lifecycle
 xcrun swiftc Sources/HiDPICore/{DisplayCatalog,ScaleModel,StartupDefaults,ScaleOverride,HiDPIAvailability}.swift \

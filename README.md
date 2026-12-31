@@ -5,7 +5,7 @@
 
 轻量的 macOS 菜单栏工具。在一块外接屏上切换分辨率、刷新率和颜色描述文件，并为下次登录保存一套默认设置。
 
-[**下载 HiDPI v2.0.1 · Apple 芯片**](https://github.com/wloveqbest/HiDPI/releases/download/v2.0.1/HiDPI-2.0.1.dmg) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md) · [代码审查与验证](docs/review-2.0.1.md)
+**源码版本 v2.0.2** · [下载已发布版本（Apple 芯片）](https://github.com/wloveqbest/HiDPI/releases/latest) · [更新记录](CHANGELOG.md) · [使用与恢复指南](docs/usage.md) · [代码审查与验证](docs/review-2.0.2.md)
 
 <p>
   <picture>
@@ -27,15 +27,16 @@
 
 ## 安装与升级
 
-**从 2.0.0 升级**　先在“…”中退出旧版，再替换应用并重新打开。已有默认设置和登录项继续沿用。新版更新了预览进程的通信方式，覆盖安装后仍在运行的旧进程需要退出。
+**从 2.0.x 升级**　先在“…”中退出旧版，再在原位置替换应用并重新打开。已有默认设置和登录项继续沿用。
 
 1. 打开 DMG，把 `HiDPI.app` 拖入“应用程序”。也可以放入个人目录 `~/Applications/`。
-2. 首次打开时在菜单栏找到显示器图标。应用使用本机临时签名，未经 Apple 公证。请先确认下载来源和[发布页](https://github.com/wloveqbest/HiDPI/releases/tag/v2.0.1)上的 SHA-256。
+2. 首次打开时在菜单栏找到显示器图标。应用使用本机临时签名，未经 Apple 公证。请先确认下载来源和[对应发布页](https://github.com/wloveqbest/HiDPI/releases)上的 SHA-256。
 3. 从 **HiDPI Air 1.x** 升级时，请先退出 Air，再打开 HiDPI。原来的偏好设置和自启选择会保留。若原先启用了自启，应用会把登录项更新到新路径。
 4. 从 **HiDPI v1.0.0** 升级时，请先在旧版关闭自启并退出。需要保留旧程序时，将新旧两份同名应用放在不同目录。v2 不修改 v1.0.0 的独立登录项。
 
 ## 日常操作
 
+- **版本号**在右上角“…”菜单的“关于 HiDPI”旁。点该项可查看构建号，悬停在菜单栏显示器图标上也可查看版本。
 - **分辨率**列出五个常用尺寸，标明原生、缩放或无 HiDPI。其他尺寸可从“自定义 HiDPI…”进入。
 - **刷新率**随当前分辨率和缩放方式变化，保留 59.94 Hz 等小数频率。
 - **颜色描述文件**提供系统默认、sRGB、Display P3，可另选 RGB 显示器 ICC 或 ICM 文件。
@@ -52,11 +53,12 @@
 swift test --disable-xctest
 bash scripts/check-panel.sh --offline
 bash scripts/build-app.sh
+dist/HiDPI.app/Contents/MacOS/hidpi --version
 dist/HiDPI.app/Contents/MacOS/hidpi-cli version
 dist/HiDPI.app/Contents/MacOS/hidpi --inspect-helper
 ```
 
-构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.1.dmg`。上述离线检查无需外屏。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 读取实际模式、检查面板并模拟合并配置。Linux 上使用 `swift test` 运行核心与模拟显示器测试。
+构建产物为 `dist/HiDPI.app` 和 `dist/HiDPI-2.0.2.dmg`。上述离线检查无需外屏。连接 H27T22C 并设为主屏后，可运行 `bash scripts/check-panel.sh` 读取实际模式、检查面板并模拟合并配置。Linux 上使用 `swift test` 运行核心与模拟显示器测试。
 
 v2 的公开命令行只提供只读查询，保留 `list`、`modes`、`version`，新增 `report`、`check`、`plan`。旧版的写入命令和添加档位脚本已移除，切换、预览和补建统一由菜单栏确认。
 

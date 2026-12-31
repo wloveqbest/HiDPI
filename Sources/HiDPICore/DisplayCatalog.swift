@@ -6,7 +6,7 @@ import CoreGraphics
 import IOKit.graphics
 #endif
 
-public let hidpiVersion = "2.0.1"
+public let hidpiVersion = "2.0.2"
 public let hidpiRelease = "HiDPI v\(hidpiVersion)"
 
 public struct DisplayIdentity: Codable, Equatable, Sendable {

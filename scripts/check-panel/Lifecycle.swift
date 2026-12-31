@@ -9,6 +9,20 @@ import QuartzCore
   }
   @MainActor static func check() throws {
     _ = NSApplication.shared
+    let countdown = PreviewCountdown()
+    guard let bar = countdown.subviews.first(where: { $0 is NSProgressIndicator }) as? NSProgressIndicator,
+          let label = countdown.subviews.first(where: { $0 is NSTextField }) as? NSTextField,
+          !bar.isIndeterminate, bar.maxValue == 15, bar.doubleValue == 15,
+          !label.frame.intersects(bar.frame), countdown.bounds.contains(bar.frame) else {
+      throw DisplayFailure("预览倒计时初始状态错误。")
+    }
+    for seconds in (1...15).reversed() {
+      countdown.update(seconds)
+      guard label.stringValue == "\(seconds) 秒后自动恢复", bar.doubleValue == Double(seconds) else {
+        throw DisplayFailure("预览倒计时与进度不符。")
+      }
+    }
+    print("Preview countdown OK · 15 steps · native label and progress bar")
     #if HIDPI_OFFLINE
     let id = OfflinePanel.configure()
     defer { precondition(MockScreen.s.logs.isEmpty, "Unexpected display write from the panel") }
@@ -36,6 +50,7 @@ import QuartzCore
         throw DisplayFailure("默认设置的 HiDPI 标记没有随草稿刷新率变化。")
       }
     }
+    try checkColorDrafts(catalog, screen: screen)
     #endif
     guard catalog.contains(mode),
           !PreviewRequest(catalog, target: mode).canStart(in: catalog),
@@ -80,7 +95,7 @@ import QuartzCore
       }
     }
     try checkPosition()
-    let waiting = DisplayPanel(model: PanelModel(display: nil, awake: false, login: true, pending: nil)) { _ in }
+    let waiting = DisplayPanel(model: PanelModel(display: nil, awake: false, login: true, pending: nil)) { actions.append($0) }
     guard waiting.bounds.size == NSSize(width: 248, height: 98),
           waiting.subviews.filter({ $0 is NSButton && !$0.isHidden }).count == 1,
           !waiting.makeMenu(.more).items.contains(where: { $0.title == "默认设置" }),
@@ -88,6 +103,15 @@ import QuartzCore
       throw DisplayFailure("等待外接屏时的布局或菜单不正确。")
     }
     try checkControls(in: waiting, switches: 2)
+    for view in [panel, waiting] {
+      let menu = view.makeMenu(.more)
+      let about = menu.items.indices.filter { menu.items[$0].attributedTitle?.string == "关于 HiDPI\tv\(hidpiVersion)" }
+      guard about.count == 1, let index = about.first, menu.items[index].toolTip == hidpiRelease,
+            menu.items.last?.title == "退出 HiDPI" else { throw DisplayFailure("关于菜单的版本号或位置不正确。") }
+      menu.performActionForItem(at: index)
+      guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于菜单操作错误。") }
+      actions.removeAll()
+    }
     func button(_ title: String) throws -> NSButton {
       guard let b = panel.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.title == title && !$0.isHidden })
         else { throw DisplayFailure("缺少按钮 \(title)") }
@@ -219,7 +243,19 @@ import QuartzCore
     guard actions.count == 1, case .saveDefaults(let draft) = actions.first, draft == initial else {
       throw DisplayFailure("保存操作未正确传递。")
     }
+    let staleMenu = panel.makeMenu(.rate)
+    panel.setSaving(true)
+    panel.cancelOperation(nil)
+    staleMenu.performActionForItem(at: 0)
+    guard panel.subviews.compactMap({ $0 as? NSControl }).allSatisfy({ !$0.isEnabled }),
+          actions.count == 1, panel.editor?.draft == initial, panel.accessibilityHelp() == "正在保存…" else {
+      throw DisplayFailure("保存过程中仍可修改草稿或取消。")
+    }
     panel.finishEditing(updated: model)
+    guard panel.subviews.compactMap({ $0 as? NSControl }).allSatisfy(\.isEnabled) else {
+      throw DisplayFailure("保存后控件未恢复。")
+    }
+    print("About menu OK · \(hidpiRelease) · connected and waiting · saving locks draft")
     try checkPosition()
     let invalid = StartupDefaults(size: mode.size, hiDPI: mode.hiDPI, milliHz: 12345, color: .system)
     let missing = StartupEditor(catalog: catalog, profile: profile, saved: invalid, login: false)
@@ -370,4 +406,55 @@ import QuartzCore
     }
     print("50 cycles OK · panel, draft, resolution menu and first item released · \(mode.title)")
   }
+
+  #if HIDPI_OFFLINE
+  @MainActor static func checkColorDrafts(_ catalog: DisplayCatalog, screen: PanelModel.Screen) throws {
+    let p3 = DisplayColor.directory + "/Display P3.icc"
+    func saved(_ color: StartupColor) -> StartupDefaults {
+      StartupDefaults(size: catalog.current.size, hiDPI: true, milliHz: nil, color: color)
+    }
+    for color in [StartupColor.system, .file(p3)] {
+      let editor = StartupEditor(catalog: catalog, profile: nil, saved: saved(color), login: true)
+      let choices = editor.choices(.profile)
+      guard !editor.canSave, editor.hint.contains("颜色读取失败"),
+            choices.filter(\.checked).count == 1, choices.first(where: { $0.checked })?.action == nil,
+            choices.filter({ $0.action != nil }).map(\.title) == ["不更改颜色"] else {
+        throw DisplayFailure("读取颜色失败时仍可写颜色或丢失已保存的选择。")
+      }
+      editor.chooseFile(p3)
+      editor.change(.rate(60000))
+      guard editor.draft.color == color, !editor.canSave else {
+        throw DisplayFailure("文件选择或刷新率更新绕过了颜色读取检查。")
+      }
+      editor.change(.profile(.unchanged))
+      guard editor.canSave else { throw DisplayFailure("颜色读取失败不应阻止单独保存显示模式。") }
+      editor.change(.current)
+      guard editor.draft.color == .unchanged, editor.canSave else {
+        throw DisplayFailure("颜色未知时“使用当前设置”不应推断系统默认颜色。")
+      }
+    }
+    let first = "/fixture/a/Display P3.icc", second = "/fixture/b/Display P3.icc"
+    let active = DisplayColor(factory: nil, custom: first)
+    let panel = PanelModel.Screen(name: screen.name, identity: screen.identity,
+                                  current: screen.current, profile: active)
+    let original = saved(.file(second))
+    let editor = StartupEditor(catalog: catalog, profile: active, saved: original, login: true)
+    let selected = editor.profileName
+    let rows = editor.choices(.profile)
+    guard panel.profileName == "自定 · Display P3", original.summary.contains(panel.profileName),
+          selected != panel.profileName, selected != "Display P3",
+          rows.first(where: { $0.checked })?.title == selected,
+          rows.first(where: { $0.checked })?.tip == second,
+          rows.first(where: { $0.title == panel.profileName })?.tip == first else {
+      throw DisplayFailure("同名自定文件与内置颜色无法区分。")
+    }
+    editor.change(.current)
+    guard editor.profileName == panel.profileName else { throw DisplayFailure("主面板和草稿颜色名称不同。") }
+    editor.chooseFile(p3)
+    guard editor.canSave, editor.profileName == "Display P3", editor.draft.color == .file(p3) else {
+      throw DisplayFailure("内置 Display P3 名称或选择错误。")
+    }
+    print("Color drafts OK · unreadable selection, mode-only save, duplicate names, built-in Display P3")
+  }
+  #endif
 }

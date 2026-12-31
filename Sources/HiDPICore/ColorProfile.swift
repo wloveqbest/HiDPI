@@ -35,11 +35,14 @@ public struct DisplayColor: Equatable, Sendable {
     previous.factory == nil || previous.factory == factory
   }
 
-  public func update(to path: String?, expecting snapshot: DisplayColor? = nil) -> Update {
+  public func update(to path: String?, expecting snapshot: DisplayColor? = nil, afterPreview: Bool = false) -> Update {
     let desired = target(path)
     guard desired != selected else { return .unchanged }
-    if let snapshot, snapshot.selected != selected || !matchesFactory(from: snapshot) {
-      return .stale
+    if let snapshot {
+      // A different timing may have its own ColorSync record. Only a
+      // confirmed change of factory profile allows a fresh selection.
+      let differentRecord = afterPreview && factory != nil && snapshot.factory != nil && factory != snapshot.factory
+      if !differentRecord && (snapshot.selected != selected || !matchesFactory(from: snapshot)) { return .stale }
     }
     guard desired != nil || factory != nil else { return .missingFactory }
     return .apply(desired)
@@ -69,6 +72,13 @@ public struct DisplayColor: Equatable, Sendable {
     }
   }
 
+  /// A user calibration can have the same filename as a built-in profile,
+  /// or even be named “系统默认.icc”. Identify built-ins by full path.
+  public var profileLabel: String {
+    guard let selected, selected != Self.sRGB, selected != Self.p3 else { return displayName }
+    return "自定 · " + displayName
+  }
+
   public func choices(screenName: String, available: (String) -> Bool) -> [Choice] {
     var rows = [Choice(name: "系统默认（\(screenName)）", path: nil, checked: selected == nil)]
     for (name, path) in [("sRGB", Self.sRGB), ("Display P3", Self.p3)] where path != factory {
@@ -78,7 +88,7 @@ public struct DisplayColor: Equatable, Sendable {
     // An explicitly selected calibration is still visible even if it lives outside
     // the standard directories or shares its filename with a built-in profile.
     if let selected, !rows.contains(where: { $0.checked }) {
-      rows.append(Choice(name: "自定 · " + displayName, path: selected, checked: true))
+      rows.append(Choice(name: profileLabel, path: selected, checked: true))
     }
     return rows
   }

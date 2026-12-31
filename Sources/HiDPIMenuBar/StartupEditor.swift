@@ -6,6 +6,16 @@ extension DisplayIdentity {
   var startupStore: StartupStore { StartupStore(serial: serial) }
 }
 
+private extension StartupColor {
+  var label: String {
+    switch self {
+    case .unchanged: return "不更改颜色"
+    case .system: return "系统默认"
+    case .file(let path): return DisplayColor(factory: nil, custom: path).profileLabel
+    }
+  }
+}
+
 extension StartupDefaults {
   init(current: AirMode, profile: DisplayColor?) {
     let color: StartupColor = profile.map { $0.selected.map(StartupColor.file) ?? .system } ?? .unchanged
@@ -15,13 +25,7 @@ extension StartupDefaults {
   var summary: String {
     let rate = milliHz.map { AirMode(id: 0, size: size, pixels: size, hz: Double($0) / 1000).rateText }
       ?? "沿用当前刷新率"
-    let profile: String
-    switch color {
-    case .unchanged: profile = "不更改颜色"
-    case .system: profile = "系统默认"
-    case .file(let path): profile = DisplayColor(factory: nil, custom: path).displayName
-    }
-    return "\(size) \(hiDPI ? "HiDPI" : "1×") · \(rate) · \(profile)"
+    return "\(size) \(hiDPI ? "HiDPI" : "1×") · \(rate) · \(color.label)"
   }
 }
 
@@ -48,7 +52,7 @@ extension StartupDefaults {
 
   private let catalog: DisplayCatalog
   private let current: StartupDefaults
-  private let factory: String?
+  private let profile: DisplayColor?
   private let sizes: [DesktopSize]
   private var colors: [(value: StartupColor, name: String)] = [(.unchanged, "不更改颜色")]
   private(set) var draft: StartupDefaults
@@ -66,11 +70,15 @@ extension StartupDefaults {
     self.login = login
     current = StartupDefaults(current: catalog.current, profile: profile)
     sizes = Set(AirProfile.commonSizes + [catalog.current.size, saved.size]).sorted()
-    factory = profile?.factory
-    let available = (profile ?? DisplayColor(factory: nil, custom: nil))
-      .choices(screenName: "H27T22C", available: ColorProfileCatalog.available)
-    for row in available { add(row.path.map(StartupColor.file) ?? .system, name: row.name) }
-    if case .file(let path) = saved.color { add(saved.color, name: "自定 · " + fileName(path)) }
+    self.profile = profile
+    if let profile {
+      for row in profile.choices(screenName: "H27T22C", available: ColorProfileCatalog.available) {
+        add(row.path.map(StartupColor.file) ?? .system, name: row.name)
+      }
+    }
+    // Retain the saved selection even when ColorSync is unreadable. Never
+    // infer a factory profile or silently replace the user's saved choice.
+    add(saved.color, name: saved.color.label)
     validate()
   }
 
@@ -78,20 +86,16 @@ extension StartupDefaults {
     guard !colors.contains(where: { $0.value == value }) else { return }
     var label = name
     var number = 2
-    while colors.contains(where: { $0.name == label }) { label = "\(name) (\(number))"; number += 1 }
+    // Put the number first so the compact panel cannot truncate it away.
+    while colors.contains(where: { $0.name == label }) { label = "(\(number)) \(name)"; number += 1 }
     colors.append((value, label))
   }
 
-  private func fileName(_ path: String) -> String {
-    DisplayColor(factory: nil, custom: path).displayName
-  }
-
   var profileName: String {
-    switch draft.color {
-    case .unchanged: return "不更改颜色"
-    case .system: return "系统默认"
-    case .file(let path): return fileName(path)
+    if case .file = draft.color, let row = colors.first(where: { $0.value == draft.color }) {
+      return row.name
     }
+    return draft.color.label
   }
 
   var rateText: String {
@@ -122,20 +126,29 @@ extension StartupDefaults {
       }
       return items
     case .profile:
-      return colors.map { Option($0.name, .draft(.profile($0.value)), checked: draft.color == $0.value) }
-        + [.divider, Option("选取其他描述文件…", .chooseDraftFile)]
+      let rows = colors.map { item -> Option in
+        let enabled = profile != nil || item.value == .unchanged
+        let tip: String?
+        if case .file(let path) = item.value { tip = path } else { tip = nil }
+        return Option(item.name, enabled ? .draft(.profile(item.value)) : nil,
+                      checked: draft.color == item.value, tip: tip)
+      }
+      let file = profile == nil ? Option("无法读取颜色，请重新检测", nil)
+                                : Option("选取其他描述文件…", .chooseDraftFile)
+      return rows + [.divider, file]
     case .more: return []
     }
   }
 
   func chooseFile(_ path: String) {
+    guard let profile else { return }
     guard ColorProfileCatalog.verified(path) else {
       fileSelectionFailed = true
       validate(previous: draft)
       return
     }
-    let color: StartupColor = path == factory ? .system : .file(path)
-    add(color, name: "自定 · " + fileName(path))
+    let color: StartupColor = path == profile.factory ? .system : .file(path)
+    add(color, name: color.label)
     change(.profile(color))
   }
 
@@ -160,6 +173,10 @@ extension StartupDefaults {
       densityEnabled = !catalog.choices(draft.size, hiDPI: !draft.hiDPI).isEmpty
     }
     canSave = false
+    guard profile != nil || draft.color == .unchanged else {
+      hint = "颜色读取失败，请选“不更改颜色”"
+      return
+    }
     guard !fileSelectionFailed else {
       hint = "文件无效，请重新选择颜色描述文件"
       return

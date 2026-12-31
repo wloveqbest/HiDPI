@@ -22,6 +22,25 @@ public struct PendingActivation: Codable, Equatable, Sendable {
   public func matches(serial: UInt32) -> Bool {
     self.serial == serial && AirProfile.canRequest(size)
   }
+
+  /// The user may open the panel before the deferred preview gets a turn.
+  /// Selecting 1× or changing another screen must not consume that preview.
+  public func matches(_ mode: AirMode, serial: UInt32) -> Bool {
+    matches(serial: serial) && mode.hiDPI && mode.size == size
+  }
+
+  /// One initial read plus four retries after a display change. This budget
+  /// is independent of the one-shot login settings and is never persisted.
+  public struct RetryWindow {
+    private var remaining = 4
+    public init() {}
+
+    public mutating func retryAfterMiss(_ request: PendingActivation?, serial: UInt32) -> Bool {
+      guard remaining > 0, request?.matches(serial: serial) == true else { return false }
+      remaining -= 1
+      return true
+    }
+  }
 }
 
 /// H27T22C preferences are local to this user and independent of display IDs.

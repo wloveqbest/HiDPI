@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   private var busyTitle: String? { didSet { updateStatus() } }
   private var refreshWork: DispatchWorkItem?
   private var startup = StartupMode()
-  private var startupNote: String?
+  private var pendingRetries = PendingActivation.RetryWindow()
+  private var startupNote: (serial: UInt32, text: String)?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -58,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   @objc private func displayChanged(_ note: Notification) {
     if note.name == NSWorkspace.didWakeNotification { restoreAwakePreference() }
+    pendingRetries = .init()
+    if startupNote != nil { updateStatus() }
     if let panel, panel.isShown { panel.close() }
     scheduleDetection()
   }
@@ -79,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   private var pending: PendingActivation? {
     get { PendingActivation.read(UserDefaults.standard.data(forKey: pendingKey)) }
     set {
+      pendingRetries = .init()
       if let newValue, let data = try? JSONEncoder().encode(newValue) {
         UserDefaults.standard.set(data, forKey: pendingKey)
       } else {
@@ -94,11 +98,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     guard canDetect else { return }
     let screen = DisplayIdentity(CGMainDisplayID())
     guard screen.isTarget, screen.rotation == 0, CGDisplayIsBuiltin(screen.id) == 0 else { return }
+    // WindowServer can publish the route and the 2× mode list separately.
+    // Count login observations too, but let the normal login path schedule
+    // its own checks. Consuming a request stops the retries immediately.
+    defer {
+      if pendingRetries.retryAfterMiss(pending, serial: screen.serial), startup.isFinished, !busy {
+        scheduleDetection()
+      }
+    }
     // The main ID can be visible before its mirror route and mode list settle.
     guard screen.supportsStartup, let catalog = DisplayCatalog(screen), catalog.listsCurrentRendering else {
       if !startup.isFinished {
         if startup.unavailable() == .retry { scheduleDetection() }
-        else { startupNote = "登录时无法读取显示模式，已保留当前画面。"; updateStatus() }
+        else { startupNote = (screen.serial, "登录时无法读取显示模式，已保留当前画面。"); updateStatus() }
       }
       return
     }
@@ -124,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // saved color only on this first startup pass, even when mode matches.
         target = catalog.current
         if saved.target(in: catalog.modes, current: catalog.current) == nil {
-          startupNote = "默认模式不可用，已保留当前分辨率和刷新率。可在“…” → “默认设置”中更改。"
+          startupNote = (screen.serial, "默认模式不可用，已保留当前分辨率和刷新率。可在“…” → “默认设置”中更改。")
         }
       case .apply(let mode):
         target = mode
@@ -137,12 +149,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
           try await DisplayHelper.verifyMode(screen, expected: target)
           try await applyColor(saved.color, screen: screen, expected: target)
         } catch {
-          startupNote = "默认设置未完全生效。\(error.localizedDescription)"
+          startupNote = (screen.serial, "默认设置未完全生效。\(error.localizedDescription)")
         }
       }
     } catch {
       startup.finish()
-      startupNote = error.localizedDescription
+      startupNote = (screen.serial, error.localizedDescription)
       updateStatus()
     }
   }
@@ -187,21 +199,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
           }
           // Only a real video mode change needs the independent safety dialog.
           panel?.close()
-          let request = PreviewRequest(fresh, target: target, forStartup: true)
+          let request = previewRequest(fresh, target: target, forStartup: true)
           guard try await DisplayHelper.preview(request) else { return }
         } else {
           try await DisplayHelper.verifyMode(screen, expected: target)
         }
-        // A preview can change ColorSync's factory profile. Without one,
-        // protect an external edit made while the draft was being entered.
         try await applyColor(draft.color, screen: screen, expected: target,
-                             manualSelection: needsPreview ? nil : display)
+                             manualSelection: display, afterPreview: needsPreview)
         guard screen.supportsStartup, let live = DisplayCatalog.read(screen.id),
               live.sameRendering(as: target) else {
           throw DisplayFailure("外屏状态已变化，无法保存。")
         }
         try store.save(draft)
-        startupNote = nil
+        if startupNote?.serial == screen.serial { startupNote = nil }
         if displayPanel === source, panel?.isShown == true {
           let updated = snapshot()
           if updated.display?.identity == screen { source.finishEditing(updated: updated) }
@@ -222,11 +232,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   // MARK: Single-screen controls
 
+  private func startupMessage(for screen: DisplayIdentity) -> String? {
+    guard let startupNote, startupNote.serial == screen.serial, screen.supportsStartup else { return nil }
+    return startupNote.text
+  }
+
   private func updateStatus() {
     guard let button = status?.button else { return }
     let symbol = busy ? "hourglass" : "display"
     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: appName)
-    button.toolTip = busy ? busyTitle ?? "正在处理显示设置…" : (startupNote ?? appName)
+    if busy { button.toolTip = busyTitle ?? "正在处理显示设置…" }
+    else if startupNote != nil { button.toolTip = startupMessage(for: DisplayIdentity(CGMainDisplayID())) ?? hidpiRelease }
+    else { button.toolTip = hidpiRelease }
   }
 
   func snapshot() -> PanelModel {
@@ -238,7 +255,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     return PanelModel(display: screen,
                awake: status == nil ? UserDefaults.standard.bool(forKey: sleepKey) : hd_sleep_prevented() == 1,
-               login: LaunchAtLogin.isEnabled(), pending: pending?.size, startupNote: startupNote)
+               login: LaunchAtLogin.isEnabled(), pending: pending?.size,
+               startupNote: screen.flatMap { startupMessage(for: $0.identity) })
   }
 
   @objc private func togglePanel() {
@@ -345,8 +363,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       defer { self.scheduleDetection() }
       switch action {
       case .quit: NSApp.terminate(nil); return
+      case .about:
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: appName, .applicationVersion: "v\(hidpiVersion)"])
+        return
       case .refresh: self.showPanel(); return
-      case .startupInfo: self.message("默认设置", snapshot.startupNote ?? "请重新核对当前画面。"); return
+      case .startupInfo:
+        if let screen = snapshot.display?.identity, let text = self.startupMessage(for: screen) {
+          self.message("默认设置", text)
+        }
+        return
       case .cancelWaiting: self.pending = nil; return
       default: break
       }
@@ -479,7 +505,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
       try request.checkEligibility(requireInstalled: false)
       let changeSet = ActivationFlow.Change(store: store, receipt: try store.installWithRollback(plan))
-      pending = nil
+      // An unrelated delayed activation must survive an immediate attempt.
+      if pending?.matches(serial: catalog.screen.serial) == true, pending?.size == size { pending = nil }
       startup.finish()
       startingActivation = true
       busyTitle = "正在激活 \(size) HiDPI…"
@@ -513,6 +540,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       }
       _ = try catalog.screen.overrideStore()
       try store.restore()
+      // The pre-reconnect catalog can still list the modes we just removed.
+      startup.finish()
       pending = nil
       message("原配置已还原", "保存工作后，手动重连显示器或重启 Mac 即可生效。")
     } catch { message("还原未完成", error.localizedDescription) }
@@ -541,7 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   // Never switch profiles based on cached ColorSync data, or write during a
   // transient mode change. A matching system selection is a true no-op.
   private func applyColor(_ color: StartupColor, screen: DisplayIdentity, expected: AirMode,
-                          manualSelection: PanelModel.Screen? = nil) async throws {
+                          manualSelection: PanelModel.Screen? = nil, afterPreview: Bool = false) async throws {
     let path: String?
     switch color {
     case .unchanged: return
@@ -555,7 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     func ready() -> Bool {
       guard screen.isMainExternal, let actual = DisplayCatalog.read(screen.id) else { return false }
-      if manualSelection != nil { return actual == expected }
+      if manualSelection != nil && !afterPreview { return actual == expected }
       return screen.isTarget && screen.rotation == 0 && actual.sameRendering(as: expected)
     }
     if let manualSelection, manualSelection.profile == nil {
@@ -566,11 +595,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) }
       guard ready() else { break }
       before = ColorProfileCatalog.current(displayID: screen.id)
-      if let before, path != nil || before.factory != nil { break }
+      if let before, before.factory != nil || (path != nil && manualSelection?.profile?.factory == nil) { break }
     }
     guard let before, ready() else { throw DisplayFailure("显示模式或颜色状态已变化，请重新选择。") }
     let target: String?
-    switch before.update(to: path, expecting: manualSelection?.profile) {
+    switch before.update(to: path, expecting: manualSelection?.profile, afterPreview: afterPreview) {
     case .unchanged: return
     case .stale:
       throw DisplayFailure("颜色设置已在其他位置更改，请重新选择。")
@@ -592,11 +621,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   }
 
   // MARK: Preview helper
+  private func previewRequest(_ catalog: DisplayCatalog, target: AirMode, forStartup: Bool = false) -> PreviewRequest {
+    // Cancel and timeout are final decisions for this size too. Do not
+    // schedule the same preview a second time when the panel closes.
+    if catalog.screen.supportsStartup, pending?.matches(target, serial: catalog.screen.serial) == true {
+      pending = nil
+    }
+    return PreviewRequest(catalog, target: target, forStartup: forStartup)
+  }
+
   private func preview(_ catalog: DisplayCatalog, _ mode: AirMode, change: ActivationFlow.Change? = nil) {
     guard !busy, !catalog.current.sameRendering(as: mode) else { return }
     if let panel, panel.isShown { panel.close() }
     startup.finish()
-    let request = PreviewRequest(catalog, target: mode)
+    let request = previewRequest(catalog, target: mode)
     busy = true
     Task { @MainActor in
       defer { busy = false; scheduleDetection() }

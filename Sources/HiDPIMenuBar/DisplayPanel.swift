@@ -64,7 +64,9 @@ private final class PickerButton: NSButton {
     static let row: CGFloat = 26
     static let gap: CGFloat = 6
     static let bottom = header + row * 4 + gap
-    static let text: CGFloat = 19
+    static let symbol: CGFloat = 24
+    static let text: CGFloat = 38
+    static let trailing: CGFloat = width - 19
     static func size(connected: Bool) -> NSSize {
       NSSize(width: width, height: (connected ? bottom : header) + row * 2 + inset)
     }
@@ -88,11 +90,11 @@ private final class PickerButton: NSButton {
     return NSRect(x: start, y: Layout.picker(3).minY,
                   width: max(0, toggle.frame.minX - 4 - start), height: Layout.row)
   }
-  private var toggles: [(name: String, value: Bool, action: (Bool) -> PanelAction)] {
-    var result = [("保持屏幕常亮", model.awake, PanelAction.awake),
-                  ("开机自启", model.login, PanelAction.login)]
+  private var toggles: [(name: String, symbol: String, value: Bool, action: (Bool) -> PanelAction)] {
+    var result = [("保持屏幕常亮", "sun.max", model.awake, PanelAction.awake),
+                  ("开机自启", "power", model.login, PanelAction.login)]
     if let screen = model.display {
-      result.insert(("启用 HiDPI", screen.current.hiDPI, PanelAction.density), at: 0)
+      result.insert(("启用 HiDPI", "square.stack.3d.up", screen.current.hiDPI, PanelAction.density), at: 0)
     }
     return result
   }
@@ -140,6 +142,7 @@ private final class PickerButton: NSButton {
   private func addPicker(_ picker: Picker, frame: NSRect, title: String) {
     let b = PickerButton(picker, frame: frame, name: title)
     b.toolTip = picker == .more ? "更多选项 · \(hidpiRelease)" : title
+    if picker == .more { b.setAccessibilityHelp(hidpiRelease) }
     b.target = self
     b.action = #selector(pick(_:))
     addSubview(b)
@@ -214,11 +217,19 @@ private final class PickerButton: NSButton {
         button.toolTip = "保存并应用"
       } else {
         let cancel = action == #selector(cancelDraft)
-        if cancel { button.keyEquivalent = "\u{1b}" }
+        if cancel {
+          button.keyEquivalent = "\u{1b}"
+        } else {
+          let symbol = action == #selector(useCurrent) ? "display" : "arrow.counterclockwise"
+          button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+          button.imagePosition = .imageLeading
+          button.imageHugsTitle = true
+        }
         button.isBordered = false
         button.attributedTitle = NSAttributedString(string: title, attributes: [
           .font: NSFont.systemFont(ofSize: cancel ? 12.5 : 12, weight: .medium),
-          .foregroundColor: NSColor.controlAccentColor
+          .foregroundColor: NSColor.labelColor
         ])
       }
       button.frame = rect
@@ -418,10 +429,10 @@ private final class PickerButton: NSButton {
     let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     let primary: NSColor = dark ? .white : .black
-    let secondary: NSColor = contrast ? .labelColor : .secondaryLabelColor
+    let secondary: NSColor = contrast ? .labelColor : primary.withAlphaComponent(dark ? 0.75 : 0.65)
     let accent = NSColor.controlAccentColor
     let pixel = 1 / (window?.backingScaleFactor ?? 2)
-    let divider = NSColor.labelColor.withAlphaComponent(contrast ? 0.30 : (dark ? 0.15 : 0.10))
+    let divider = primary.withAlphaComponent(contrast ? 0.40 : (dark ? 0.14 : 0.10))
 
     func line(_ value: String, _ x: CGFloat, _ mid: CGFloat, _ width: CGFloat,
               size: CGFloat = 12.5, weight: NSFont.Weight = .regular,
@@ -434,8 +445,9 @@ private final class PickerButton: NSButton {
       let h = ceil(label.size().height)
       label.draw(in: NSRect(x: x, y: (mid - h / 2).rounded(), width: width, height: h))
     }
-    func icon(_ name: String, _ x: CGFloat, _ mid: CGFloat, size: CGFloat, color: NSColor) {
-      let style = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+    func icon(_ name: String, _ x: CGFloat, _ mid: CGFloat, size: CGFloat, color: NSColor,
+              weight: NSFont.Weight = .medium) {
+      let style = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
         .applying(.init(paletteColors: [color]))
       guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
         .withSymbolConfiguration(style) else { return }
@@ -444,18 +456,17 @@ private final class PickerButton: NSButton {
       symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
     func group(_ rect: NSRect, rows: Int) {
-      let surface = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
-      NSColor.white.withAlphaComponent(dark ? 0.078 : 0.83).setFill()
+      let surface = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+      NSColor.white.withAlphaComponent(dark ? 0.085 : 0.90).setFill()
       surface.fill()
-      if contrast {
-        divider.setStroke()
-        surface.lineWidth = 1
-        surface.stroke()
-      }
+      let edge = dark ? NSColor.white : NSColor.black
+      edge.withAlphaComponent(contrast ? 0.45 : (dark ? 0.12 : 0.08)).setStroke()
+      surface.lineWidth = contrast ? 1 : pixel
+      surface.stroke()
       divider.setFill()
       for i in 1..<rows {
         NSRect(x: Layout.text, y: rect.minY + CGFloat(i) * Layout.row,
-               width: Layout.width - Layout.text * 2, height: pixel).fill()
+               width: Layout.trailing - Layout.text, height: pixel).fill()
       }
     }
 
@@ -464,25 +475,30 @@ private final class PickerButton: NSButton {
       || window?.isVisible != true
     // Some AppKit appearances use pure white for the window and the group.
     let backdrop = dark ? NSColor.windowBackgroundColor
-      : NSColor(srgbRed: 0.935, green: 0.936, blue: 0.947, alpha: 1)
-    backdrop.withAlphaComponent(solid ? 1 : 0.62).setFill()
+      : NSColor(srgbRed: 0.928, green: 0.935, blue: 0.95, alpha: 1)
+    backdrop.withAlphaComponent(solid ? 1 : 0.56).setFill()
     bounds.fill(using: .copy)
 
     let headerY = Layout.header / 2
     if editor == nil {
+      let tile = NSBezierPath(roundedRect: NSRect(x: 12, y: 7, width: 24, height: 24), xRadius: 7, yRadius: 7)
       accent.setFill()
-      NSBezierPath(roundedRect: NSRect(x: 12, y: 8, width: 22, height: 22), xRadius: 6, yRadius: 6).fill()
-      icon("display", 23, headerY, size: 12, color: .white)
+      tile.fill()
+      if !contrast {
+        NSGradient(starting: .white.withAlphaComponent(0.24), ending: .black.withAlphaComponent(0.08))?
+          .draw(in: tile, angle: 90)
+      }
+      icon("display", Layout.symbol, headerY, size: 12, color: .white, weight: .semibold)
       let center = Layout.width - 22
       NSColor.labelColor.withAlphaComponent(dark ? 0.11 : 0.07).setFill()
       NSBezierPath(ovalIn: NSRect(x: center - 10, y: headerY - 10, width: 20, height: 20)).fill()
-      icon("ellipsis", center, headerY, size: 11, color: .labelColor)
+      icon("ellipsis", center, headerY, size: 11, color: .labelColor, weight: .bold)
       if let d = model.display {
-        line(d.name, 41, headerY, 106, size: 13.5, weight: .semibold)
+        line(d.name, 44, headerY, 102, size: 13.5, weight: .semibold)
         line("外接主屏", 148, headerY, 60,
              size: 11, color: secondary, align: .right)
       } else {
-        line("请连接外屏并设为主屏", 41, headerY, 166, size: 13, weight: .medium)
+        line("请连接外屏并设为主屏", 44, headerY, 164, size: 13, weight: .medium)
       }
     } else {
       line("默认设置", 60, headerY, Layout.width - 120, size: 13.5, weight: .semibold, align: .center)
@@ -490,14 +506,15 @@ private final class PickerButton: NSButton {
 
     if let d = model.display {
       group(Layout.group(Layout.header, rows: 4), rows: 4)
-      let rows = [("分辨率", (editor?.draft.size ?? d.current.size).description),
-                  ("刷新率", editor?.rateText ?? d.current.rateText),
-                  ("颜色描述文件", editor?.profileName ?? d.profileName)]
+      let rows = [("分辨率", (editor?.draft.size ?? d.current.size).description, "aspectratio"),
+                  ("刷新率", editor?.rateText ?? d.current.rateText, "arrow.triangle.2.circlepath"),
+                  ("颜色描述文件", editor?.profileName ?? d.profileName, "paintpalette")]
       for (index, row) in rows.enumerated() {
         let y = Layout.picker(index).midY
-        line(row.0, Layout.text, y, 84, color: primary)
-        line(row.1, 105, y, 109, weight: .medium, color: primary, align: .right)
-        icon("chevron.up.chevron.down", 225, y, size: 9, color: secondary)
+        icon(row.2, Layout.symbol, y, size: 12, color: secondary)
+        line(row.0, Layout.text, y, 78, color: primary)
+        line(row.1, 118, y, 96, weight: .medium, color: primary, align: .right)
+        icon("chevron.up.chevron.down", 225, y, size: 8.5, color: secondary, weight: .semibold)
       }
       let pixels = editor.map { $0.draft.hiDPI ? $0.draft.size.doubled.description : "1×" }
       let frame = renderSizeFrame
@@ -515,6 +532,7 @@ private final class PickerButton: NSButton {
       group(Layout.group(model.display == nil ? Layout.header : Layout.bottom, rows: 2), rows: 2)
     }
     for (index, item) in toggles.enumerated() where editor == nil || index == 0 {
+      icon(item.symbol, Layout.symbol, switchY(index), size: 12, color: secondary)
       line(item.name, Layout.text, switchY(index), index == 0 ? 83 : 150, color: primary)
     }
   }

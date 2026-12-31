@@ -42,6 +42,12 @@ extension AppDelegate {
     var actions: [PanelAction] = []
     let view = DisplayPanel(model: model) { actions.append($0) }
     try render(view, appearance: appearance, to: url)
+    let more = view.makeMenu(.more)
+    guard let index = more.items.firstIndex(where: { $0.attributedTitle?.string == "关于 HiDPI\tv\(hidpiVersion)" }),
+          more.items[index].toolTip == hidpiRelease else { throw DisplayFailure("关于菜单版本号不符。") }
+    more.performActionForItem(at: index)
+    guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于菜单操作未送达。") }
+    print("About menu OK ·", hidpiRelease)
     guard let d = model.display, d.identity.isTarget else { return }
     let resolutions = view.makeMenu(.resolution)
     for (i, size) in AirProfile.commonSizes.enumerated() {

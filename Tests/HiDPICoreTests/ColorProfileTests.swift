@@ -54,6 +54,18 @@ struct ColorProfileTests {
     #expect(state.target(factory) == nil)
   }
 
+  @Test func compactLabelsIdentifyBuiltinsByPathAndMatchCustomMenuItems() {
+    #expect(DisplayColor(factory: factory, custom: factory).profileLabel == "系统默认")
+    #expect(DisplayColor(factory: factory, custom: DisplayColor.p3).profileLabel == "Display P3")
+    #expect(DisplayColor(factory: factory, custom: DisplayColor.sRGB).profileLabel == "sRGB")
+    for name in ["Display P3", "sRGB", "不更改颜色", "系统默认", "读取失败"] {
+      let custom = DisplayColor(factory: factory, custom: "/fixture/\(name).icc")
+      let checked = custom.choices(screenName: "H27T22C") { _ in true }.filter(\.checked)
+      #expect(custom.profileLabel == "自定 · " + name)
+      #expect(checked.map(\.name) == [custom.profileLabel])
+    }
+  }
+
   @Test func testCurrentPathStaysVisibleWhenFileIsUnavailable() {
     let state = DisplayColor(factory: factory, custom: DisplayColor.sRGB)
     let rows = state.choices(screenName: "H27T22C") { _ in false }
@@ -76,6 +88,18 @@ struct ColorProfileTests {
     #expect(now.update(to: DisplayColor.sRGB, expecting: snapshot) == .unchanged)
     #expect(now.update(to: DisplayColor.p3) == .apply(DisplayColor.p3))
     #expect(now.update(to: factory, expecting: now) == .apply(nil))
+  }
+
+  @Test func previewPreservesEditsOnTheSameProfileAndAllowsADifferentTiming() {
+    let original = DisplayColor(factory: factory, custom: DisplayColor.p3)
+    for path in [factory, nil] {
+      let changed = DisplayColor(factory: path, custom: DisplayColor.sRGB)
+      #expect(changed.update(to: nil, expecting: original, afterPreview: true) == .stale)
+      #expect(changed.update(to: DisplayColor.sRGB, expecting: original, afterPreview: true) == .unchanged)
+    }
+    let other = DisplayColor(factory: "/Library/Other.icc", custom: nil)
+    #expect(other.update(to: DisplayColor.p3, expecting: original, afterPreview: true) == .apply(DisplayColor.p3))
+    #expect(other.update(to: DisplayColor.p3, expecting: original) == .stale)
   }
 
   @Test func changedOrLostFactoryBlocksWritesAndReadback() {
