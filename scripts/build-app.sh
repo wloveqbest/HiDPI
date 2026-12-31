@@ -11,6 +11,7 @@ APP_NAME="HiDPI"
 BUNDLE_ID="pro.local.hidpi.air"
 VERSION="$(sed -n 's/^public let hidpiVersion = "\([0-9][0-9.]*\)"$/\1/p' Sources/HiDPICore/DisplayCatalog.swift)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式错误" >&2; exit 1; }
+BUILD=201
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
@@ -42,7 +43,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>hidpi</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>200</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

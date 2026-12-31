@@ -5,7 +5,7 @@ import AppKit
 import IOKit.graphics
 #endif
 
-public let hidpiVersion = "2.0.0"
+public let hidpiVersion = "2.0.1"
 public let hidpiRelease = "HiDPI v\(hidpiVersion)"
 
 public struct DisplayIdentity: Codable, Equatable, Sendable {
@@ -14,6 +14,7 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
   public let product: UInt32
   public let serial: UInt32
   public let mirrorsBuiltin: Bool
+  public let rotation: Double
 
   public init(_ id: CGDirectDisplayID) {
     self.id = id
@@ -21,13 +22,14 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
     product = CGDisplayModelNumber(id)
     serial = CGDisplaySerialNumber(id)
     mirrorsBuiltin = CGDisplayIsInMirrorSet(id) != 0
+    rotation = CGDisplayRotation(id)
   }
 
   public var isTarget: Bool { AirProfile.isH27(vendor: vendor, product: product) }
   public var model: String { String(format: "%04x:%04x", vendor, product) }
 
-  /// A soft reconnect may reassign the numeric display ID. Never follow a
-  /// different monitor, the internal sink, or an unexpected mirror layout.
+  /// A soft reconnect may reassign the numeric ID. The caller validates
+  /// the new route separately, after the panel has been re-enabled.
   public func samePanel(as other: DisplayIdentity) -> Bool {
     vendor == other.vendor && product == other.product && serial == other.serial &&
       (id == other.id || serial != 0)
@@ -51,9 +53,14 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
       CGDisplayIsBuiltin(id) == 0 && self == Self(id) && validRoute
   }
 
+  /// Secondary displays remain readable for CLI diagnostics. Menu actions
+  /// must still address the current main display at the time of the write.
+  public var isMainExternal: Bool { available && CGDisplayIsMain(id) != 0 }
+  public var supportsStartup: Bool { isTarget && rotation == 0 && isMainExternal }
+
   public func overrideStore() throws -> ScaleOverride {
-    guard available && isTarget && CGDisplayRotation(id) == 0 else {
-      throw DisplayFailure("需要横向 H27T22C（4d67:2753）。使用镜像时请将外接屏设为主屏，内建屏为镜像副屏。")
+    guard supportsStartup else {
+      throw DisplayFailure("请将横向 H27T22C（4d67:2753）设为主屏。使用镜像时请将内建屏设为镜像副屏。")
     }
     return try ScaleOverride(vendor: vendor, product: product)
   }
@@ -97,8 +104,7 @@ public struct DisplayCatalog {
     var handles = Dictionary<AirMode, CGDisplayMode>(minimumCapacity: capacity)
     var groups: [DesktopSize: [AirMode]] = [:]
     for mode in [expanded, ordinary].joined() where mode.isUsableForDesktopGUI() {
-      let item = Self.describe(mode)
-      guard item.size.width > 0, item.size.height > 0,
+      guard let item = Self.describe(mode),
             item.hiDPI || item.size == item.pixels, handles[item] == nil else { continue }
       handles[item] = mode
       values.append(item)
@@ -111,13 +117,19 @@ public struct DisplayCatalog {
     bySize = groups
   }
 
-  private static func describe(_ mode: CGDisplayMode) -> AirMode {
-    AirMode(id: mode.ioDisplayModeID, size: DesktopSize(mode.width, mode.height),
-            pixels: DesktopSize(mode.pixelWidth, mode.pixelHeight), hz: mode.refreshRate)
+  private static func describe(_ mode: CGDisplayMode) -> AirMode? {
+    guard mode.width > 0, mode.height > 0, mode.pixelWidth > 0, mode.pixelHeight > 0 else { return nil }
+    let rate = mode.refreshRate
+    let item = AirMode(id: mode.ioDisplayModeID, size: DesktopSize(mode.width, mode.height),
+                       pixels: DesktopSize(mode.pixelWidth, mode.pixelHeight), hz: rate)
+    // Only an actual zero denotes automatic refresh. Invalid readings must
+    // never shadow a real automatic mode with the same mode number.
+    guard rate == 0 || (1..<10_000_000).contains(item.milliHz) else { return nil }
+    return item
   }
 
   public static func read(_ id: CGDirectDisplayID) -> AirMode? {
-    CGDisplayCopyDisplayMode(id).map(describe)
+    CGDisplayCopyDisplayMode(id).flatMap(describe)
   }
 
   public func choices(_ size: DesktopSize, hiDPI: Bool = true) -> [AirMode] {
@@ -148,10 +160,16 @@ public struct DisplayCatalog {
     return HiDPIAvailability(mode: mode, isNative: native)
   }
 
-  /// Login may apply the saved preset. User choices go through the preview helper.
-  /// No permanent transactions and no mode indices from stale display lists.
-  public func switchTo(_ mode: AirMode, keepForSession: Bool, expecting before: AirMode) throws {
-    guard screen.available, Self.read(screen.id) == before, let handle = refs[mode] else {
+  /// A reconnect can replace the mode list without changing the current mode.
+  /// Resolve the handle again immediately before writing. A preview requires
+  /// both exact modes, including its original fallback at confirmation.
+  public func switchTo(_ mode: AirMode, keepForSession: Bool, expecting before: AirMode,
+                       requiring fallback: AirMode? = nil) throws {
+    let preview = !keepForSession || fallback != nil
+    guard before == current, contains(mode), let live = Self(screen), live.current == before,
+          preview ? live.contains(before) : live.listsCurrentRendering,
+          fallback.map({ live.contains($0) }) ?? true,
+          let handle = live.refs[mode], screen.isMainExternal else {
       throw DisplayFailure("显示器或模式已变化，请重新读取档位。")
     }
     var config: CGDisplayConfigRef?
@@ -162,6 +180,10 @@ public struct DisplayCatalog {
     guard result == .success else {
       CGCancelDisplayConfiguration(config)
       throw DisplayFailure("系统拒绝了这个档位（\(result.rawValue)）。")
+    }
+    guard screen.isMainExternal, Self.read(screen.id) == before else {
+      CGCancelDisplayConfiguration(config)
+      throw DisplayFailure("显示配置期间外屏或原档位发生变化，已取消切换。")
     }
     let scope: CGConfigureOption = keepForSession ? .forSession : [] // zero = forAppOnly
     let done = CGCompleteDisplayConfiguration(config, scope)
@@ -203,7 +225,7 @@ public struct PreviewRequest: Codable, Sendable {
   }
 
   public func canStart(in catalog: DisplayCatalog) -> Bool {
-    screen == catalog.screen && initial == catalog.current &&
+    screen == catalog.screen && screen.isMainExternal && initial == catalog.current &&
       catalog.contains(initial) && catalog.contains(target) && !target.sameRendering(as: initial)
   }
 }

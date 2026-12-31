@@ -20,6 +20,18 @@ struct ActivationCycleTests {
     #expect(pauses == [1.2])
   }
 
+  @Test func preflightFailureInsideShimNeverEnablesOrReportsAnAttempt() {
+    for code: Int32 in [-1, -2, -3] {
+      var calls = [Bool]()
+      var pauses = [Double]()
+      let result = ActivationCycle.run(ready: { true }, safeToEnable: { true },
+        configure: { calls.append($0); return code }, wait: { pauses.append($0) })
+      #expect(result == .rejected)
+      #expect(calls == [false])
+      #expect(pauses.isEmpty)
+    }
+  }
+
   @Test func ambiguousFailureStillTriesEnable() {
     var calls = [Bool]()
     let result = ActivationCycle.run(ready: { true }, safeToEnable: { true },

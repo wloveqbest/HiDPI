@@ -1,6 +1,12 @@
 name: Build HiDPI
 on:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Apple Silicon runner
+        type: choice
+        options: [macos-15, macos-26, macos-latest]
+        default: macos-15
   pull_request:
   push:
     branches: [main]
@@ -11,12 +17,14 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos || 'macos-15' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Test and build native ARM Mac app
         run: |
           swift test --disable-xctest
+          bash scripts/check-panel.sh --offline
           bash scripts/build-app.sh
           app=dist/HiDPI.app
           version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
@@ -24,7 +32,23 @@ jobs:
           test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = HiDPI
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           codesign --verify --deep --strict "$app"
+          for executable in hidpi hidpi-cli; do
+            test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          done
+          "$app/Contents/MacOS/hidpi" --inspect-helper
+          for cmd in __preview __air-check __air-cycle; do
+            rc=0
+            "$app/Contents/MacOS/hidpi-cli" "$cmd" </dev/null || rc=$?
+            if [[ "$cmd" == __preview ]]; then test "$rc" = 1; else test "$rc" = 3; fi
+          done
           hdiutil verify "dist/HiDPI-$version.dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "dist/HiDPI-$version.dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --deep --strict "$mount/HiDPI.app"
+          diff -r "$app" "$mount/HiDPI.app"
+          test "$(readlink "$mount/Applications")" = /Applications
+          shasum -a 256 "dist/HiDPI-$version.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: HiDPI-Mac
@@ -46,11 +70,21 @@ jobs:
         with:
           name: HiDPI-Mac
           path: dist
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
       - name: Publish an unreleased tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Leave an existing, hardware-tested release and its assets intact.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$GITHUB_REF_NAME" dist/HiDPI-*.dmg --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "HiDPI $GITHUB_REF_NAME" --generate-notes
+          dmg="dist/HiDPI-${GITHUB_REF_NAME#v}.dmg"
+          sha=$(sha256sum "$dmg" | cut -d' ' -f1)
+          awk -v tag="## $GITHUB_REF_NAME" '$0 == tag {show=1; next} /^## / {show=0} show' source/CHANGELOG.md > notes.md
+          test -s notes.md
+          printf '\n[使用与恢复指南](https://github.com/%s/blob/%s/docs/usage.md)\n\n**SHA-256**　`%s`\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$sha" >> notes.md
+          gh release create "$GITHUB_REF_NAME" "$dmg" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "HiDPI $GITHUB_REF_NAME" --notes-file notes.md

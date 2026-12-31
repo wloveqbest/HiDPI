@@ -5,6 +5,39 @@ import Testing
 struct HelperRunnerTests {
   private let shell = URL(fileURLWithPath: "/bin/sh")
 
+  @Test func requiresMatchingMenuAndHelperForEachBuild() {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let host = folder.appendingPathComponent("hidpi")
+    let tool = folder.appendingPathComponent("hidpi-cli")
+    let bundle = "pro.local.hidpi.air"
+    let other = folder.appendingPathComponent("other/hidpi")
+    let debugMenu = folder.appendingPathComponent("HiDPIMenuBar")
+    for preview in [false, true] {
+      #expect(HelperRunner.acceptsHost(host, bundleID: bundle, helper: tool, preview: preview))
+      #expect(!HelperRunner.acceptsHost(host, bundleID: nil, helper: tool, preview: preview))
+      #expect(!HelperRunner.acceptsHost(other, bundleID: bundle, helper: tool, preview: preview))
+      #expect(!HelperRunner.acceptsHost(debugMenu, bundleID: nil, helper: tool, preview: preview))
+    }
+    #expect(HelperRunner.acceptsHost(debugMenu, bundleID: nil, helper: host, preview: true))
+    #expect(!HelperRunner.acceptsHost(debugMenu, bundleID: nil, helper: host, preview: false))
+  }
+
+  @Test func receiverBoundsInputBeforeDecodingAndRejectsEmptyRequests() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let message = String(repeating: "a", count: 4094)
+    let request = try JSONEncoder().encode(message)
+    #expect(request.count == 4096)
+    // Excess whitespace is legal JSON. Reject it before consuming the next request.
+    try (Data(repeating: 32, count: 4097) + request).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    #expect(throws: DisplayFailure.self) { try HelperRunner.readRequest(String.self, from: file) }
+    let actual = try HelperRunner.readRequest(String.self, from: file)
+    #expect(actual == message)
+    #expect(throws: DisplayFailure.self) { try HelperRunner.readRequest(String.self, from: file) }
+  }
+
   @Test func capturesFinalDiagnosticAndNormalExitCode() async throws {
     let result = try await HelperRunner.run(executable: shell,
       arguments: ["-c", "printf '  已取消  ' >&2; exit 2"], timeout: 5)
@@ -55,6 +88,14 @@ struct HelperRunnerTests {
       arguments: ["5"], timeout: 0.1)
     #expect(result.timedOut)
     #expect(result.exitCode == nil)
+  }
+
+  @Test func continuousDiagnosticsCannotStarveTimeout() async throws {
+    let result = try await HelperRunner.run(executable: shell,
+      arguments: ["-c", "while :; do printf 'writing diagnostics'; done >&2"], timeout: 0.2)
+    #expect(result.timedOut)
+    #expect(result.exitCode == nil)
+    #expect(result.diagnostic.utf8.count <= 16 * 1024)
   }
 
   @Test func launchFailureAndInvalidRequestsThrow() async {

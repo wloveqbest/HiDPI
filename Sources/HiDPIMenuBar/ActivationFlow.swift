@@ -33,9 +33,9 @@ enum ActivationFlow {
   }
 
   static func inspect() async throws {
-    guard let panel = DisplayCatalog.attachedDisplays().first(where: { DisplayIdentity($0.id).isTarget }),
-          let catalog = DisplayCatalog(DisplayIdentity(panel.id)) else {
-      throw DisplayFailure("未找到 H27T22C 主屏。")
+    let screen = DisplayIdentity(CGMainDisplayID())
+    guard screen.supportsStartup, let catalog = DisplayCatalog(screen) else {
+      throw DisplayFailure("未找到横向 H27T22C 主屏。")
     }
     let targets = AirProfile.sizes(in: catalog.modes).filter {
       AirProfile.canRequest($0) && catalog.choices($0).isEmpty
@@ -78,7 +78,7 @@ enum ActivationFlow {
         throw DisplayFailure("外屏连接发生变化，已停止预览。")
       }
       switch recovery.observe(fresh?.modes ?? [], current: fresh?.current,
-                              now: ProcessInfo.processInfo.systemUptime) {
+                              now: ProcessInfo.processInfo.systemUptime, displayID: fresh?.screen.id) {
       case .waiting: continue
       case .changedExternally:
         throw DisplayFailure("显示设置已变化，已保留当前画面并停止预览。")
@@ -92,8 +92,8 @@ enum ActivationFlow {
       case .ready(let target):
         if let cycleFailure { throw cycleFailure }
         guard let fresh, let live = request.currentPanel(), live.screen == fresh.screen,
-              live.current.sameRendering(as: request.original), live.contains(live.current),
-              live.contains(target), target.hiDPI, target.size == request.size else {
+              live.current == fresh.current, live.current.sameRendering(as: request.original),
+              live.contains(live.current), live.choices(request.size).first == target else {
           throw DisplayFailure("外屏或可用档位再次变化，已停止预览。")
         }
         return (live, target)

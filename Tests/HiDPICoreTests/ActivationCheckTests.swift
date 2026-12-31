@@ -155,6 +155,21 @@ struct ActivationCheckTests {
     #expect(recovery.observe(modes, current: before, now: 9.70) == .ready(target))
   }
 
+  @Test func displayRenumberingRestartsVerificationWithoutGrantingAnotherRestore() {
+    let before = mode(1, home, 75), reset = mode(2, home, 60), target = mode(3, requested, 75)
+    let modes = [before, reset, target]
+    var recovery = ActivationRecovery(original: before, requested: requested, attemptedReconnect: true, now: 0)
+    #expect(recovery.observe(modes, current: reset, now: 0.35, displayID: 41) == .waiting)
+    #expect(recovery.observe(modes, current: reset, now: 0.70, displayID: 42) == .waiting)
+    #expect(recovery.observe(modes, current: reset, now: 1.05, displayID: 42) == .restore(before))
+    var stuck = recovery
+    #expect(stuck.observe(modes, current: reset, now: 1.40, displayID: 43) == .waiting)
+    #expect(stuck.observe(modes, current: reset, now: 9.00, displayID: 43) == .originalUnavailable)
+    #expect(recovery.observe(modes, current: before, now: 1.40, displayID: 42) == .waiting)
+    #expect(recovery.observe(modes, current: before, now: 1.75, displayID: 43) == .waiting)
+    #expect(recovery.observe(modes, current: before, now: 2.10, displayID: 43) == .ready(target))
+  }
+
   @Test func recoveredSessionCannotPreviewAMissingTarget() {
     let before = mode(1, home, 75), reset = mode(2, home, 60)
     let modes = [before, reset]

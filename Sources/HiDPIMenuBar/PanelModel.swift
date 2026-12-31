@@ -53,7 +53,7 @@ struct Option {
     let profile: DisplayColor?
 
     func freshCatalog() -> DisplayCatalog? {
-      guard let catalog = DisplayCatalog(identity), catalog.current == current else { return nil }
+      guard identity.isMainExternal, let catalog = DisplayCatalog(identity), catalog.current == current else { return nil }
       return catalog
     }
     var saved: StartupDefaults? {
@@ -85,13 +85,13 @@ struct Option {
       if let d = display, let store = try? d.identity.overrideStore(), store.hasBackup {
         rows.append(Option("还原添加前的配置…", .restore))
       }
-    return rows + [.divider, Option("退出 HiDPI", .quit)]
+      return rows + [.divider, Option("退出 HiDPI", .quit)]
     }
     guard let d = display else { return [] }
     let stale = [Option("显示状态已变化，请重新检测", .refresh)]
     let saved = d.saved
     if picker == .profile {
-      guard d.identity.available, DisplayCatalog.read(d.identity.id) == d.current else { return stale }
+      guard d.identity.isMainExternal, DisplayCatalog.read(d.identity.id) == d.current else { return stale }
       guard let active = ColorProfileCatalog.current(displayID: d.identity.id) else {
         return [Option("无法读取颜色，重新检测", .refresh)]
       }

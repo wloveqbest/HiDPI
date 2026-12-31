@@ -20,13 +20,15 @@ MainActor.assumeIsolated {
       exit(1)
     }
   }
-  if CommandLine.arguments.dropFirst().first == "--inspect-activation" {
+  if let check = CommandLine.arguments.dropFirst().first,
+     check == "--inspect-activation" || check == "--inspect-helper" {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     NSApp.finishLaunching()
     Task { @MainActor in
       do {
-        try await ActivationFlow.inspect()
+        if check == "--inspect-helper" { try await DisplayHelper.inspect() }
+        else { try await ActivationFlow.inspect() }
         exit(0)
       } catch {
         print(error.localizedDescription)

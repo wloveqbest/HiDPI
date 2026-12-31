@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 
 extension DisplayIdentity {
   var startupStore: StartupStore { StartupStore(serial: serial) }
-  var supportsStartup: Bool { isTarget && CGDisplayRotation(id) == 0 && available }
 }
 
 extension StartupDefaults {
@@ -104,7 +103,11 @@ extension StartupDefaults {
     switch picker {
     case .resolution:
       return sizes.map { size in
-        let mode = catalog.quickMode(size)
+        // The native flag belongs to a specific mode, including its refresh rate.
+        let preferred = draft.milliHz.flatMap { rate in
+          catalog.choices(size).first { $0.milliHz == rate }
+        }
+        let mode = preferred ?? catalog.quickMode(size)
         let label = mode == nil ? "不可用" : catalog.availability(of: mode).rawValue
         return Option(size.description, mode == nil ? nil : .draft(.size(size)),
                       checked: size == draft.size, detail: label)

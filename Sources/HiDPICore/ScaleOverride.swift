@@ -109,11 +109,31 @@ public struct ScaleOverride {
     guard let record = try? PropertyListDecoder().decode(Record.self, from: data),
           record.path == path,
           record.created == (record.original == nil),
-          record.pending || record.after != nil,
+          record.pending || (record.before == nil && record.after != nil && record.after != record.original),
           snapshot.target == record.after || (record.pending && snapshot.target == record.before)
     else { throw Failure.conflict }
-    if let original = record.original { _ = try Self.dictionary(original) }
+    // A decodable backup may still contain an unrelated original, or claim
+    // that a file with third-party settings was created by us. Check both
+    // sides of an interrupted operation, including an interrupted restore.
+    try Self.validateMerge(record.after, preserving: record.original)
+    if record.pending { try Self.validateMerge(record.before, preserving: record.original) }
     return record.original
+  }
+
+  /// All versions append 8-byte entries, retain the existing prefix and
+  /// only set DisplayResolutionEnabled when it was previously absent.
+  private static func validateMerge(_ data: Data?, preserving original: Data?) throws {
+    var expected = try original.map(dictionary) ?? [:]
+    if data == original { return } // A restore or its unmodified starting point.
+    guard let data else { throw Failure.conflict }
+    let actual = try dictionary(data)
+    let prefix = expected["scale-resolutions"] as? [Data] ?? []
+    guard let entries = actual["scale-resolutions"] as? [Data],
+          entries.count > prefix.count, entries.starts(with: prefix),
+          entries.dropFirst(prefix.count).allSatisfy({ $0.count == 8 }) else { throw Failure.conflict }
+    expected["scale-resolutions"] = entries
+    if expected["DisplayResolutionEnabled"] == nil { expected["DisplayResolutionEnabled"] = true }
+    guard (expected as NSDictionary).isEqual(actual as NSDictionary) else { throw Failure.conflict }
   }
 
   private static func dictionary(_ data: Data) throws -> [String: Any] {
@@ -153,6 +173,7 @@ public struct ScaleOverride {
     let plist = try PropertyListSerialization.data(fromPropertyList: values,
                                                      format: binary ? .binary : .xml, options: 0)
     guard plist.count <= Self.maxBytes else { throw Failure.large }
+    try Self.validateMerge(plist, preserving: snapshot.target)
     return Plan(path: path, added: added, plist: plist, snapshot: snapshot)
   }
 

@@ -7,6 +7,38 @@ import Glibc
 #endif
 
 public enum HelperRunner {
+  private static let requestLimit = 4096
+
+  /// Keep the installed app and the SwiftPM build as separate sibling pairs.
+  /// The unbundled development build may preview but never cycle a connection.
+  public static func acceptsHost(_ menu: URL, bundleID: String?, helper: URL, preview: Bool) -> Bool {
+    let host = menu.resolvingSymlinksInPath()
+    let tool = helper.resolvingSymlinksInPath()
+    guard host.deletingLastPathComponent().path == tool.deletingLastPathComponent().path else {
+      return false
+    }
+    switch (host.lastPathComponent, tool.lastPathComponent) {
+    case ("hidpi", "hidpi-cli"): return bundleID == "pro.local.hidpi.air"
+    case ("HiDPIMenuBar", "hidpi"): return preview
+    default: return false
+    }
+  }
+
+  /// Stop after the first excess byte. The caller arms an alarm before reading.
+  public static func readRequest<T: Decodable>(_ type: T.Type,
+                                                from source: FileHandle = .standardInput) throws -> T {
+    var data = Data()
+    while let next = try source.read(upToCount: requestLimit + 1 - data.count), !next.isEmpty {
+      data.append(next)
+      guard data.count <= requestLimit else { throw DisplayFailure("显示请求过长。") }
+    }
+    do { return try JSONDecoder().decode(type, from: data) }
+    catch is DecodingError {
+      // A running menu from a previous install can lack display identity fields.
+      throw DisplayFailure("显示请求格式无效。若刚升级，请退出并重新打开 HiDPI。")
+    }
+  }
+
   public struct Result: Sendable {
     /// A signal number (notably SIGINT) must never be interpreted as an exit code.
     public let exitCode: Int32?
@@ -19,8 +51,8 @@ public enum HelperRunner {
   public static func run(executable: URL, arguments: [String], input: Data? = nil,
                          timeout: TimeInterval) async throws -> Result {
     guard timeout.isFinite, timeout > 0 else { throw DisplayFailure("辅助进程超时时间无效。") }
-    // The activation protocol is deliberately small enough to preload the pipe.
-    guard (input?.count ?? 0) <= 4096 else { throw DisplayFailure("激活请求过长。") }
+    // Both display protocols are small enough to preload the pipe.
+    guard (input?.count ?? 0) <= requestLimit else { throw DisplayFailure("显示请求过长。") }
     let monitor = Monitor()
     return try await withCheckedThrowingContinuation { completion in
       monitor.queue.async {
@@ -117,7 +149,7 @@ public enum HelperRunner {
       reader?.cancel()
       let message = String(decoding: diagnostic, as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      let code = process.terminationReason == .exit ? process.terminationStatus : nil
+      let code = !timedOut && process.terminationReason == .exit ? process.terminationStatus : nil
       completion.resume(returning: Result(exitCode: code, diagnostic: message, timedOut: timedOut))
     }
   }

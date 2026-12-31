@@ -6,7 +6,9 @@ swift build
 xcrun swiftc -parse-as-library Sources/HiDPIMenuBar/LaunchAtLogin.swift scripts/check-panel/Login.swift \
   -o .build/check-login
 .build/check-login
-xcrun clang -fobjc-arc -ISources/HDShim/include scripts/check-panel/ColorSync.m \
+flags=()
+if [[ "${1:-}" == --offline ]]; then flags+=(-DHIDPI_OFFLINE); fi
+xcrun clang -fobjc-arc ${flags[@]+"${flags[@]}"} -ISources/HDShim/include scripts/check-panel/ColorSync.m \
   -framework Foundation -framework CoreGraphics -framework ColorSync -o .build/check-color
 nm -u .build/check-color > .build/check-color.symbols
 if grep -q '_ColorSyncDeviceSetCustomProfiles' .build/check-color.symbols; then
@@ -14,6 +16,7 @@ if grep -q '_ColorSyncDeviceSetCustomProfiles' .build/check-color.symbols; then
   exit 1
 fi
 .build/check-color
+if [[ "${1:-}" == --offline ]]; then exit 0; fi
 bin="$(swift build --show-bin-path)"
 if [[ -f "$bin/HiDPICore.o" ]]; then
   map="$PWD"/.build/out/Intermediates.noindex/GeneratedModuleMaps/HDShim.modulemap

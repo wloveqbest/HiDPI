@@ -6,7 +6,8 @@ enum DisplayHelper {
     guard let main = Bundle.main.executableURL else { throw DisplayFailure("无法定位应用。") }
     let name = main.lastPathComponent == "HiDPIMenuBar" ? "hidpi" : "hidpi-cli"
     let helper = main.deletingLastPathComponent().appendingPathComponent(name)
-    guard helper.resolvingSymlinksInPath() != main.resolvingSymlinksInPath(),
+    guard HelperRunner.acceptsHost(main, bundleID: Bundle.main.bundleIdentifier,
+                                   helper: helper, preview: true),
           FileManager.default.isExecutableFile(atPath: helper.path) else {
       throw DisplayFailure("找不到显示辅助程序，请重新安装 HiDPI。")
     }
@@ -16,6 +17,21 @@ enum DisplayHelper {
   static func error(_ result: HelperRunner.Result) -> DisplayFailure {
     if result.timedOut { return DisplayFailure("辅助进程已超时并退出。") }
     return DisplayFailure(result.diagnostic.isEmpty ? "辅助进程未正常完成。" : String(result.diagnostic.prefix(600)))
+  }
+
+  /// Exercise the same host check, pipes and watchdog as a preview without
+  /// reading a display, presenting a dialog or running the app delegate.
+  @MainActor static func inspect() async throws {
+    let tool = try url()
+    let nonce = UUID()
+    let result = try await HelperRunner.run(executable: tool, arguments: ["__inspect-helper"],
+                                            input: try JSONEncoder().encode(nonce), timeout: 10)
+    guard result.exitCode == 0 else { throw error(result) }
+    let reply = "\(hidpiRelease) \(nonce.uuidString)"
+    guard result.diagnostic.components(separatedBy: .newlines).contains(reply) else {
+      throw DisplayFailure("辅助程序版本或回传数据不匹配，请重新安装 HiDPI。")
+    }
+    print("辅助进程检查通过 · \(hidpiRelease) · \(tool.lastPathComponent) · 已核对菜单进程及双向数据 · 未切换显示模式")
   }
 
   /// A helper can exit abnormally after committing a session mode. Only
@@ -33,7 +49,7 @@ enum DisplayHelper {
     var previous = false
     for _ in 0..<10 {
       try await Task.sleep(nanoseconds: 160_000_000)
-      let matches = screen.available && DisplayCatalog.read(screen.id)?.sameRendering(as: expected) == true
+      let matches = screen.isMainExternal && DisplayCatalog.read(screen.id)?.sameRendering(as: expected) == true
       if previous && matches { return }
       previous = matches
     }
@@ -41,8 +57,8 @@ enum DisplayHelper {
   }
 
   @discardableResult @MainActor static func preview(_ request: PreviewRequest) async throws -> Bool {
-    let input = try JSONEncoder().encode(request).base64EncodedString()
-    let result = try await HelperRunner.run(executable: url(), arguments: ["__preview", input], timeout: 28)
+    let result = try await HelperRunner.run(executable: url(), arguments: ["__preview"],
+                                            input: try JSONEncoder().encode(request), timeout: 28)
     let kept = result.exitCode == 0
     let decided = kept || result.exitCode == 2
     let expected = kept ? request.target : request.initial

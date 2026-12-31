@@ -108,6 +108,36 @@ struct ScaleOverrideTests {
     }
   }
 
+  @Test func testInconsistentOriginalCannotReplaceOrDeleteThirdPartySettings() throws {
+    let store = try display()
+    func original(_ label: String, _ first: UInt8) throws -> Data {
+      try PropertyListSerialization.data(fromPropertyList: [
+        "DisplayProductName": label, "scale-resolutions": [Data(repeating: first, count: 8)]
+      ] as [String: Any], format: .binary, options: 0)
+    }
+    let raw = try original("Original", 1)
+    let initial = Snapshot(target: raw, backup: nil)
+    let plan = try store.plan(sizes: [presets[0]], snapshot: initial)
+    let installed = try store.transaction(snapshot: initial, installing: plan.plist)
+    let backup = try #require(installed.after.backup)
+    let damaged: [Data?] = [nil, try original("Unrelated", 1), try original("Original", 2), plan.plist]
+    for bad in damaged {
+      var values = try parse(backup)
+      if let bad { values["original"] = bad } else { values.removeValue(forKey: "original") }
+      values["created"] = bad == nil
+      let bytes = try PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
+      let state = Snapshot(target: plan.plist, backup: bytes)
+      #expect(throws: (any Error).self) { _ = try store.transaction(snapshot: state, installing: nil) }
+      #expect(throws: (any Error).self) { _ = try store.plan(sizes: presets, snapshot: state) }
+    }
+    // A missing 'before' cannot represent an interrupted install over a real file.
+    var partial = try parse(installed.pending)
+    partial.removeValue(forKey: "before")
+    let bytes = try PropertyListSerialization.data(fromPropertyList: partial, format: .binary, options: 0)
+    let missing = Snapshot(target: nil, backup: bytes)
+    #expect(throws: (any Error).self) { _ = try store.transaction(snapshot: missing, installing: nil) }
+  }
+
   @Test func testSingleRollbackReturnsExactPriorFilesWithoutDroppingEarlierModes() throws {
     let store = try display()
     let raw = try PropertyListSerialization.data(

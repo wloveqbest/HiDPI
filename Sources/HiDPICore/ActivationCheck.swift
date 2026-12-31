@@ -82,6 +82,7 @@ public struct ActivationRecovery: Sendable {
   private var check: ActivationCheck
   private let requested: DesktopSize?
   private var deadline: Double
+  private var lastDisplayID: UInt32?
 
   public init(original: AirMode, requested: DesktopSize?, attemptedReconnect: Bool, now: Double) {
     policy = attemptedReconnect ? .mayRestore : .readOnly
@@ -92,7 +93,8 @@ public struct ActivationRecovery: Sendable {
 
   /// Supply monotonic uptime in seconds. A restore is issued at most once,
   /// and its pre-write samples cannot count toward post-write verification.
-  public mutating func observe(_ modes: [AirMode], current: AirMode?, now: Double) -> Step {
+  public mutating func observe(_ modes: [AirMode], current: AirMode?, now: Double,
+                               displayID: UInt32? = nil) -> Step {
     let expired = now >= deadline
     let changed = current.map { !check.matchesOriginal($0) } ?? false
     if policy == .readOnly && current == nil { return .changedExternally }
@@ -101,7 +103,12 @@ public struct ActivationRecovery: Sendable {
     // Recover a stable fallback promptly, even while the requested mode is
     // still missing. During verification a stale read must reset the pair.
     let goal = changed ? nil : requested
-    if check.requested != goal { check = ActivationCheck(original: check.original, requested: goal) }
+    // Reconnecting the same serialized panel may assign a new display ID
+    // while recycling mode IDs. Never combine observations across those IDs.
+    if check.requested != goal || lastDisplayID != displayID {
+      check = ActivationCheck(original: check.original, requested: goal)
+    }
+    lastDisplayID = displayID
     let wasOriginal = check.lastWasOriginal
     let result = check.observe(modes, current: current, timedOut: expired)
     // Two valid reads of the original desktop end the recovery window, even

@@ -11,6 +11,9 @@ public enum ActivationCycle {
                          configure: (Bool) -> Int32, wait: (TimeInterval) -> Void) -> Outcome {
     guard ready() else { return .rejected }
     let disable = configure(false)
+    // HDShim reserves negative results for rejection before calling the
+    // driver. An enable in this case could change a newly selected display.
+    guard disable >= 0 else { return .rejected }
     if disable == 0 { wait(1.2) }
     var last: Int32 = -1
     for attempt in 0..<3 {
@@ -50,11 +53,11 @@ public struct ActivationRequest: Codable {
   }
 
   public func currentPanel() -> DisplayCatalog? {
-    guard screen.isTarget, let ids = Self.online(),
-          let id = ids.first(where: { CGDisplayIsBuiltin($0) == 0 }),
-          CGDisplayIsMain(id) != 0, CGDisplayRotation(id) == 0 else { return nil }
+    guard screen.isTarget, screen.rotation == 0, let ids = Self.online(),
+          let id = ids.first(where: { CGDisplayIsBuiltin($0) == 0 }) else { return nil }
     let fresh = DisplayIdentity(id)
-    guard screen.samePanel(as: fresh), screen.mirrorsBuiltin == fresh.mirrorsBuiltin,
+    guard fresh.rotation == 0, fresh.isMainExternal,
+          screen.samePanel(as: fresh), screen.mirrorsBuiltin == fresh.mirrorsBuiltin,
           (ids.count == 1 || fresh.mirrorsBuiltin) else { return nil }
     return DisplayCatalog(fresh)
   }

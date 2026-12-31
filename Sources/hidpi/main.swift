@@ -3,21 +3,23 @@ import Darwin
 import HiDPICore
 import HDShim
 
-/// Only the bundled menu app can hand off a confirmed request. No user-facing
-/// CLI command can turn off a screen. The watchdog is armed before any change.
-@MainActor private func cycle(inspectOnly: Bool, attempted: inout Bool) throws {
+/// Check the menu process before accepting input or touching the display.
+/// The alarm also bounds a stalled handoff if the host stops writing.
+@MainActor private func checkedParent(preview: Bool) throws -> pid_t {
   signal(SIGALRM, SIG_DFL)
   alarm(8)
   let parent = getppid()
   guard let host = NSRunningApplication(processIdentifier: parent),
-        host.bundleIdentifier == "pro.local.hidpi.air",
-        let hostExecutable = host.executableURL?.resolvingSymlinksInPath(),
-        let own = Bundle.main.executableURL?.resolvingSymlinksInPath(),
-        hostExecutable.deletingLastPathComponent().appendingPathComponent("hidpi-cli").path == own.path
-  else { throw DisplayFailure("请从 HiDPI 菜单确认激活。") }
-  let input = FileHandle.standardInput.readDataToEndOfFile()
-  guard input.count <= 4096 else { throw DisplayFailure("激活请求过长。") }
-  let request = try JSONDecoder().decode(ActivationRequest.self, from: input)
+        let hostExecutable = host.executableURL, let own = Bundle.main.executableURL,
+        HelperRunner.acceptsHost(hostExecutable, bundleID: host.bundleIdentifier,
+                                 helper: own, preview: preview)
+  else { throw DisplayFailure("请从 HiDPI 菜单确认显示操作。") }
+  return parent
+}
+
+@MainActor private func cycle(inspectOnly: Bool, attempted: inout Bool) throws {
+  let parent = try checkedParent(preview: false)
+  let request = try HelperRunner.readRequest(ActivationRequest.self)
   try request.checkEligibility(requireInstalled: !inspectOnly)
   if inspectOnly { return }
   guard hd_prevent_sleep(1) == 0 else { throw DisplayFailure("无法临时保持屏幕常亮。") }
@@ -25,8 +27,9 @@ import HDShim
   let result = ActivationCycle.run(
     ready: { getppid() == parent && (try? request.checkEligibility(requireInstalled: true)) != nil },
     safeToEnable: { request.canEnableOriginalID() },
-    configure: { attempted = true; return hd_set_temporary_connection(request.screen.id, $0 ? 1 : 0) },
+    configure: { hd_set_temporary_connection(request.screen.id, $0 ? 1 : 0) },
     wait: { Thread.sleep(forTimeInterval: $0) })
+  attempted = result != .rejected
   switch result {
   case .completed: return
   case .rejected: throw DisplayFailure("显示器状态已变化，未断开外屏。")
@@ -38,7 +41,9 @@ import HDShim
 
 // This command line executable also runs as a short-lived process inside the app bundle.
 // A preview must never depend on the menu bar event loop for its timeout.
-@MainActor private func preview(_ request: PreviewRequest) throws -> Int32 {
+@MainActor private func preview() throws -> Int32 {
+  let parent = try checkedParent(preview: true)
+  let request = try HelperRunner.readRequest(PreviewRequest.self)
   let screen = request.screen
   guard let catalog = DisplayCatalog(screen), request.canStart(in: catalog) else {
     throw DisplayFailure("无法核对原模式和目标模式，已取消预览。")
@@ -63,10 +68,11 @@ import HDShim
   if request.forStartup { dialog.informativeText += "\n确认后会应用颜色并保存默认设置。" }
 
   // Termination (including SIGALRM if AppKit hangs) ends the app-only transaction.
+  guard getppid() == parent, screen.isMainExternal else { return 2 }
   signal(SIGALRM, SIG_DFL)
   alarm(23)
   try catalog.switchTo(request.target, keepForSession: false, expecting: request.initial)
-  guard screen.available, DisplayCatalog.read(screen.id) == request.target else {
+  guard screen.isMainExternal, DisplayCatalog.read(screen.id) == request.target else {
     throw DisplayFailure("系统返回的模式与目标不符，已停止预览。")
   }
   app.activate(ignoringOtherApps: true)
@@ -75,7 +81,8 @@ import HDShim
   let timer = Timer(timeInterval: 1, repeats: true) { _ in
     MainActor.assumeIsolated {
       let left = Int(ceil(deadline - ProcessInfo.processInfo.systemUptime))
-      if left <= 0 || !screen.available || DisplayCatalog.read(screen.id) != request.target {
+      if left <= 0 || getppid() != parent || !screen.isMainExternal ||
+          DisplayCatalog.read(screen.id) != request.target {
         NSApp.abortModal()
       } else {
         label.stringValue = "\(left) 秒后自动恢复"
@@ -88,11 +95,13 @@ import HDShim
   guard answer == .alertSecondButtonReturn, ProcessInfo.processInfo.systemUptime < deadline else {
     return 2 // exiting restores the previous login-session mode
   }
-  guard let checked = DisplayCatalog(screen), checked.current == request.target,
+  guard screen.isMainExternal, let checked = DisplayCatalog(screen), checked.current == request.target,
         checked.contains(request.initial), checked.contains(request.target) else {
     throw DisplayFailure("预览期间显示器发生变化。")
   }
-  try checked.switchTo(request.target, keepForSession: true, expecting: request.target)
+  guard getppid() == parent else { return 2 }
+  try checked.switchTo(request.target, keepForSession: true, expecting: request.target,
+                       requiring: request.initial)
   return 0
 }
 
@@ -107,7 +116,14 @@ import HDShim
 let args = Array(CommandLine.arguments.dropFirst())
 do {
   switch args.first {
+  case "__inspect-helper":
+    guard args.count == 1 else { exit(1) }
+    let parent = try MainActor.assumeIsolated { try checkedParent(preview: true) }
+    let nonce = try HelperRunner.readRequest(UUID.self)
+    guard getppid() == parent else { exit(1) }
+    FileHandle.standardError.write(Data("\(hidpiRelease) \(nonce.uuidString)\n".utf8))
   case "__air-cycle", "__air-check":
+    guard args.count == 1 else { exit(3) }
     var attempted = false
     do {
       try MainActor.assumeIsolated { try cycle(inspectOnly: args.first == "__air-check", attempted: &attempted) }
@@ -118,9 +134,10 @@ do {
   case "version", "--version", "-v":
     print(hidpiRelease)
   case "__preview":
-    guard args.count == 2, let data = Data(base64Encoded: args[1]) else { exit(1) }
-    let request = try JSONDecoder().decode(PreviewRequest.self, from: data)
-    exit(try MainActor.assumeIsolated { try preview(request) })
+    guard args.count == 1 else {
+      throw DisplayFailure("预览请求格式已变化，请退出并重新打开 HiDPI。")
+    }
+    exit(try MainActor.assumeIsolated { try preview() })
   case "list", "modes", "report", "plan", "check":
     let displays = MainActor.assumeIsolated { externalDisplays() }
     if displays.isEmpty { print("未检测到外接屏。") }
@@ -162,7 +179,7 @@ do {
       }
     }
   default:
-    print("hidpi list | report | plan | check | version    只读检查。要预览和添加档位，请打开 HiDPI。")
+    print("hidpi list | modes | report | plan | check | version    只读检查。要预览和添加档位，请打开 HiDPI。")
     if !args.isEmpty && args.first != "help" && args.first != "--help" { exit(1) }
   }
 } catch {

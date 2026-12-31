@@ -25,6 +25,14 @@ static bool capture(CFStringRef cls, CFUUIDRef device, CFDictionaryRef payload) 
   return true;
 }
 
+#ifdef HIDPI_OFFLINE
+// The CI runner need not have a display or a ColorSync device registration.
+static CFUUIDRef testUUID(CGDirectDisplayID display) {
+  assert(display == 1);
+  return CFUUIDCreate(NULL);
+}
+#define CGDisplayCreateUUIDFromDisplayID testUUID
+#endif
 #define ColorSyncDeviceSetCustomProfiles capture
 #define ColorSyncProfileVerify(...) (++verifications, !rejectProfile && ColorSyncProfileVerify(__VA_ARGS__))
 #import "../../Sources/HDShim/hd_color.m"
@@ -85,9 +93,13 @@ int main(void) {
       free(b); b = NULL;
     }
 
+#ifdef HIDPI_OFFLINE
+    CGDirectDisplayID display = 1;
+#else
     CGDirectDisplayID display = CGMainDisplayID();
     assert(hd_read_color_profile(display, &a, &b) == 0);
     free(a); free(b);
+#endif
     assert(!hd_display_profile_verified(NULL));
     assert(!hd_display_profile_verified("/does-not-exist.icc"));
     assert(!hd_display_profile_verified("/dev/null"));

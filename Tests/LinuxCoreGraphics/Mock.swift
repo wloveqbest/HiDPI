@@ -35,10 +35,12 @@ public final class MockScreen {
   public static var s = MockScreen()
   public var vendor: UInt32 = 0x4d67, model: UInt32 = 0x2753, serial: UInt32 = 23
   public var active: UInt32 = 1, online: UInt32 = 1, builtin: UInt32 = 0, mirror: UInt32 = 0
+  public var mainID: UInt32 = 2
   public var mirrorSource: UInt32 = 0
   public var sinkIsBuiltin: UInt32 = 1
   public var rotation: Double = 0
   public var logs = [String]()
+  public var onStage: ((MockScreen) -> Void)?
   public var failure = ""
   public let original = CGDisplayMode(0, 2560, 1440, 1, 75)
   public var session: CGDisplayMode?
@@ -67,7 +69,7 @@ public func CGDisplaySerialNumber(_ id: UInt32) -> UInt32 { MockScreen.s.serial 
 public func CGDisplayIsOnline(_ id: UInt32) -> UInt32 { MockScreen.s.online }
 public func CGDisplayIsActive(_ id: UInt32) -> UInt32 { MockScreen.s.active }
 public func CGDisplayIsBuiltin(_ id: UInt32) -> UInt32 { id == 1 ? MockScreen.s.sinkIsBuiltin : MockScreen.s.builtin }
-public func CGDisplayIsMain(_ id: UInt32) -> UInt32 { id == 2 ? 1 : 0 }
+public func CGDisplayIsMain(_ id: UInt32) -> UInt32 { id == MockScreen.s.mainID ? 1 : 0 }
 public func CGDisplayMirrorsDisplay(_ id: UInt32) -> UInt32 { id == 1 ? MockScreen.s.mirrorSource : 0 }
 public func CGGetOnlineDisplayList(_ max: UInt32, _ ids: inout [UInt32], _ n: inout UInt32) -> CGError {
   ids = [2, 1, 0]
@@ -98,6 +100,7 @@ public func CGConfigureDisplayWithDisplayMode(
   guard let mode, m.failure != "stage", (m.expanded + m.ordinary).contains(where: { $0 === mode })
   else { return .failure }
   config?.mode = mode
+  m.onStage?(m)
   return .success
 }
 @discardableResult public func CGCancelDisplayConfiguration(_ config: CGDisplayConfigRef?)

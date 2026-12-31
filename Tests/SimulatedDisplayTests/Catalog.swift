@@ -36,6 +36,22 @@ final class Catalog: XCTestCase {
     m.ordinary = []
     XCTAssertNil(DisplayCatalog(c.screen))
   }
+  func testMalformedRatesDoNotMasqueradeAsAutomaticRefresh() throws {
+    let automatic = CGDisplayMode(4, 2048, 1152, 2, 0)
+    let badRates: [Double] = [.nan, .infinity, -1, 0.0001, 9999.9999, 10000]
+    let invalid = badRates.map { CGDisplayMode(4, 2048, 1152, 2, $0) }
+    m.expanded = invalid + [automatic]
+    let c = catalog
+    let choice = try XCTUnwrap(c.quickMode(DesktopSize(2048, 1152)))
+    XCTAssertEqual(choice.milliHz, 0)
+    try c.switchTo(choice, keepForSession: false, expecting: c.current)
+    XCTAssertTrue(m.current === automatic)
+    for mode in invalid + [CGDisplayMode(7, 0, 0)] {
+      m.current = mode
+      XCTAssertNil(DisplayCatalog.read(2))
+      XCTAssertNil(DisplayCatalog(c.screen))
+    }
+  }
   func testOverlappingListsKeepFirstHandleAndFullModeIdentity() throws {
     let first = CGDisplayMode(42, 1920, 1080, 2, 60)
     let fractional = CGDisplayMode(42, 1920, 1080, 2, 59.94)
@@ -65,7 +81,9 @@ final class Catalog: XCTestCase {
     XCTAssertEqual(target.milliHz, 75000)
     let replacement = CGDisplayMode(2, 2048, 1152, 2, 75)
     m.expanded = [replacement, CGDisplayMode(1)]
-    m.current = CGDisplayMode(11, 2560, 1440, 1, 60)
+    let newCurrent = CGDisplayMode(11, 2560, 1440, 1, 60)
+    m.current = newCurrent
+    m.ordinary.append(newCurrent)
     let fresh = catalog
     XCTAssertTrue(fresh.contains(target))
     XCTAssertEqual(fresh.quickMode(size)?.milliHz, 60000)
@@ -114,6 +132,39 @@ final class Catalog: XCTestCase {
     m.current = nil
     XCTAssertNil(DisplayCatalog(DisplayIdentity(2)))
   }
+  func testSecondaryDisplayRemainsReadableButNeverReceivesWrites() throws {
+    let c = catalog
+    let target = c.modes[1]
+    let request = PreviewRequest(c, target: target)
+    XCTAssertTrue(c.screen.isMainExternal)
+    XCTAssertTrue(c.screen.supportsStartup)
+    m.mainID = 1
+    XCTAssertFalse(c.screen.isMainExternal)
+    XCTAssertFalse(c.screen.supportsStartup)
+    XCTAssertTrue(c.screen.available)
+    XCTAssertTrue(catalog.contains(target))
+    XCTAssertFalse(request.canStart(in: catalog))
+    XCTAssertThrowsError(try c.screen.overrideStore())
+    XCTAssertThrowsError(try c.switchTo(target, keepForSession: true, expecting: c.current))
+    XCTAssertTrue(m.logs.isEmpty)
+  }
+  func testRotationInvalidatesOldRequestButAllowsFreshBasicControls() throws {
+    let c = catalog
+    let request = PreviewRequest(c, target: c.modes[1])
+    m.rotation = 90
+    XCTAssertFalse(c.screen.available)
+    XCTAssertFalse(catalog.screen.supportsStartup)
+    XCTAssertFalse(request.canStart(in: catalog))
+    XCTAssertThrowsError(try catalog.screen.overrideStore())
+    XCTAssertThrowsError(try c.switchTo(request.target, keepForSession: false, expecting: c.current))
+    XCTAssertTrue(m.logs.isEmpty)
+    m.model = 0x1234
+    let fresh = catalog
+    XCTAssertFalse(fresh.screen.isTarget)
+    XCTAssertTrue(PreviewRequest(fresh, target: request.target).canStart(in: fresh))
+    try fresh.switchTo(request.target, keepForSession: false, expecting: fresh.current)
+    XCTAssertEqual(DisplayCatalog.read(2), request.target)
+  }
   func testRequestRoundTrip() throws {
     let c = catalog
     let req = PreviewRequest(c, target: c.modes[1])
@@ -151,6 +202,8 @@ final class Catalog: XCTestCase {
     XCTAssertFalse(fresh.contains(before))
     XCTAssertFalse(PreviewRequest(fresh, target: fresh.modes[0]).canStart(in: fresh))
     XCTAssertTrue(m.logs.isEmpty)
+    try fresh.switchTo(fresh.modes[0], keepForSession: true, expecting: before)
+    XCTAssertEqual(DisplayCatalog.read(2), fresh.modes[0])
   }
   func testNoWriteIfStale() throws {
     let c = catalog
@@ -178,7 +231,41 @@ final class Catalog: XCTestCase {
     XCTAssertThrowsError(try fresh.switchTo(target, keepForSession: false, expecting: c.current))
     XCTAssertTrue(m.logs.isEmpty)
     XCTAssertThrowsError(try c.switchTo(target, keepForSession: false, expecting: c.current))
-    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "cancel"])
+    XCTAssertTrue(m.logs.isEmpty)
+    let replacement = CGDisplayMode(2, 2048, 1152, 2, 75)
+    m.expanded.append(replacement)
+    try c.switchTo(target, keepForSession: false, expecting: c.current)
+    XCTAssertTrue(m.current === replacement)
+  }
+  func testPreviewRequiresAnExactRestoreModeThroughConfirmation() throws {
+    let c = catalog
+    let target = c.modes[1]
+    m.ordinary = []
+    m.expanded.removeAll { $0 === m.original }
+    m.expanded.append(CGDisplayMode(88, 2560, 1440, 1, 75))
+    XCTAssertThrowsError(try c.switchTo(target, keepForSession: false, expecting: c.current))
+    XCTAssertTrue(m.logs.isEmpty)
+    m.ordinary = [m.original]
+    try c.switchTo(target, keepForSession: false, expecting: c.current)
+    let preview = catalog
+    m.ordinary = []
+    XCTAssertThrowsError(try preview.switchTo(target, keepForSession: true, expecting: target,
+                                               requiring: c.current))
+    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 0"])
+    m.terminate()
+    XCTAssertEqual(DisplayCatalog.read(2), c.current)
+  }
+  func testReconfigurationWhileStagingCancelsTransaction() throws {
+    let c = catalog
+    for change: (MockScreen) -> Void in [
+      { $0.mainID = 1 }, { $0.serial = 99 }, { $0.current = $0.expanded.first },
+    ] {
+      MockScreen.s = MockScreen()
+      m.onStage = change
+      XCTAssertThrowsError(try c.switchTo(c.modes[1], keepForSession: true, expecting: c.current))
+      XCTAssertEqual(m.logs, ["begin", "stage 2 2", "cancel"])
+      XCTAssertTrue(m.session === m.original)
+    }
   }
   func testPreviewThenProcessExit() throws {
     let c = catalog
@@ -195,7 +282,7 @@ final class Catalog: XCTestCase {
     try c.switchTo(target, keepForSession: false, expecting: c.current)
     let fresh = catalog
     XCTAssertThrowsError(try fresh.switchTo(target, keepForSession: true, expecting: c.current))
-    try fresh.switchTo(target, keepForSession: true, expecting: target)
+    try fresh.switchTo(target, keepForSession: true, expecting: target, requiring: c.current)
     XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 0", "begin", "stage 2 2", "finish 1"])
     m.terminate()
     XCTAssertEqual(DisplayCatalog.read(2), target)

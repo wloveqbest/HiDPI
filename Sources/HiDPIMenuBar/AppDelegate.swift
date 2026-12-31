@@ -91,8 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   // Later wake/replug events must not undo a mode chosen manually.
   private func displayReady() {
     refreshWork = nil
-    guard canDetect, let (_, screen) = external(),
-          screen.isTarget, CGDisplayRotation(screen.id) == 0 else { return }
+    guard canDetect, let (_, screen) = external(), screen.supportsStartup else { return }
     guard let catalog = DisplayCatalog(screen), catalog.listsCurrentRendering else {
       if !startup.isFinished {
         if startup.unavailable() == .retry { scheduleDetection() }
@@ -204,13 +203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   }
 
   private func external() -> (String, DisplayIdentity)? {
-    var first: (String, DisplayIdentity)?
-    for display in DisplayCatalog.attachedDisplays() where CGDisplayIsBuiltin(display.id) == 0 {
-      let identity = DisplayIdentity(display.id)
-      if identity.isTarget { return (display.name, identity) }
-      if first == nil { first = (display.name, identity) }
-    }
-    return first
+    let main = DisplayIdentity(CGMainDisplayID())
+    guard main.isMainExternal,
+          let display = DisplayCatalog.attachedDisplays().first(where: { $0.id == main.id }) else { return nil }
+    return (display.name, main)
   }
 
   // MARK: Single-screen controls
@@ -224,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   func snapshot() -> PanelModel {
     var screen: PanelModel.Screen?
-    if let (name, identity) = external(), identity.available,
+    if let (name, identity) = external(), identity.isMainExternal,
        let current = DisplayCatalog.read(identity.id) {
       screen = PanelModel.Screen(name: name, identity: identity, current: current,
         profile: ColorProfileCatalog.current(displayID: identity.id))
@@ -508,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   }
 
   private func chooseProfile(_ display: PanelModel.Screen) {
-    guard display.identity.available else { message("显示器已变化", "请重新打开面板。"); return }
+    guard display.identity.isMainExternal else { message("显示器已变化", "请重新打开面板。"); return }
     guard let path = chooseColorFile(for: display.identity, prompt: "应用") else { return }
     profile(display, path: path)
   }
@@ -543,9 +539,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       path = file
     }
     func ready() -> Bool {
-      guard screen.available, let actual = DisplayCatalog.read(screen.id) else { return false }
+      guard screen.isMainExternal, let actual = DisplayCatalog.read(screen.id) else { return false }
       if manualSelection != nil { return actual == expected }
-      return screen.isTarget && CGDisplayRotation(screen.id) == 0 && actual.sameRendering(as: expected)
+      return screen.isTarget && screen.rotation == 0 && actual.sameRendering(as: expected)
     }
     if let manualSelection, manualSelection.profile == nil {
       throw DisplayFailure("无法核实原来的颜色设置，请重新检测显示器。")
