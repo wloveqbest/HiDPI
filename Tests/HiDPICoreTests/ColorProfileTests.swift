@@ -125,6 +125,17 @@ struct ColorProfileTests {
     #expect(!changed.confirms(DisplayColor.p3, from: partial))
   }
 
+  @Test func factoryArrivingLateKeepsAnEquivalentSelection() {
+    let partial = DisplayColor(factory: nil, custom: factory)
+    for custom in [factory, nil] {
+      let now = DisplayColor(factory: factory, custom: custom)
+      #expect(now.update(to: DisplayColor.p3, expecting: partial) == .apply(DisplayColor.p3))
+      #expect(now.update(to: nil, expecting: partial) == .unchanged)
+    }
+    let edited = DisplayColor(factory: factory, custom: DisplayColor.sRGB)
+    #expect(edited.update(to: DisplayColor.p3, expecting: partial) == .stale)
+  }
+
   @Test func readbackChecksEffectiveProfileAndKnownFactory() {
     let before = DisplayColor(factory: factory, custom: DisplayColor.p3)
     let reset = DisplayColor(factory: factory, custom: nil)

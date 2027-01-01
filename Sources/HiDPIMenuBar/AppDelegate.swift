@@ -112,7 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     refreshWork = nil
     guard canDetect else { return }
     let screen = DisplayIdentity(CGMainDisplayID())
-    guard screen.isTarget, screen.rotation == 0, CGDisplayIsBuiltin(screen.id) == 0 else { return }
+    guard screen.id != 0, screen.isTarget, screen.rotation == 0, CGDisplayIsBuiltin(screen.id) == 0 else {
+      if startup.retryWhileAwaitingTarget() { scheduleDetection() }
+      return
+    }
     // WindowServer can publish the route and the 2× mode list separately.
     // Count login observations too, but let the normal login path schedule
     // its own checks. Consuming a request stops the retries immediately.
@@ -267,7 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     return PanelModel(display: screen,
                awake: status == nil ? UserDefaults.standard.bool(forKey: sleepKey) : hd_sleep_prevented() == 1,
                login: LaunchAtLogin.isEnabled(), pending: pending?.size,
-               startupNote: screen.flatMap { startupMessage(for: $0.identity) })
+               startupNote: screen.flatMap { startupMessage(for: $0.identity) },
+               headlessStatus: HeadlessMode.status)
   }
 
   @objc private func togglePanel() {
@@ -379,6 +383,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [.applicationName: appName, .applicationVersion: "v\(hidpiVersion)"])
         return
       case .refresh: self.showPanel(); return
+      case .headless(let enabled):
+        self.runDisplayTask {
+          self.busyTitle = enabled ? "正在安装镜像助手…" : "正在关闭无头模式…"
+          do {
+            if try await HeadlessMode.setEnabled(enabled) == .removedJobOnly {
+              self.message("已移除登录前注册项", "原助手文件未通过校验，已保留在 /Library/PrivilegedHelperTools/pro.local.hidpi.air.mirror。请核对文件后再启用。")
+            }
+          }
+          catch is CancellationError { return }
+          catch { self.message("无法更改无头模式", error.localizedDescription) }
+        }
+        return
       case .startupInfo:
         if let screen = snapshot.display?.identity, let text = self.startupMessage(for: screen) {
           self.message("默认设置", text)
@@ -419,38 +435,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
   // MARK: Enable a missing HiDPI mode
   private func customSize(_ catalog: DisplayCatalog) {
-    let alert = NSAlert()
-    alert.alertStyle = .informational
-    alert.messageText = "自定义 HiDPI"
-    alert.informativeText = catalog.screen.supportsStartup
-      ? "输入桌面分辨率，例如 2240×1260。\n已有的 HiDPI 模式可直接预览。"
-      : "输入桌面分辨率。此显示器只能预览系统已有的 HiDPI 档位。"
-    let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 232, height: 24))
-    input.alignment = .center
-    input.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-    input.setAccessibilityLabel("桌面分辨率，宽乘高")
-    input.placeholderString = "宽 × 高"
-    input.stringValue = catalog.current.size.description
-    alert.accessoryView = input
-    alert.addButton(withTitle: "继续")
-    alert.addButton(withTitle: "取消")
-    alert.window.initialFirstResponder = input
-    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    NSApp.activate(ignoringOtherApps: true)
-    catalog.screen.center(alert.window)
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
-    let parts = input.stringValue.lowercased().components(separatedBy: CharacterSet(charactersIn: "x×*"))
-      .map { $0.trimmingCharacters(in: .whitespaces) }
-    guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 else {
-      message("分辨率格式有误", "请输入宽度和高度，例如 1920×1080。")
-      return
-    }
+    guard let size = CustomResolutionPrompt(catalog).run() else { return }
     guard catalog.screen.isMainExternal, let fresh = DisplayCatalog(catalog.screen),
           fresh.current == catalog.current, fresh.contains(fresh.current) else {
       message("显示状态已变化", "请重新选择分辨率。")
       return
     }
-    enableHiDPI(fresh, size: DesktopSize(w, h))
+    enableHiDPI(fresh, size: size)
   }
 
   private func enableHiDPI(_ catalog: DisplayCatalog, size: DesktopSize) {
@@ -500,10 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       dialog.addButton(withTitle: "取消")
       if blocker == nil { dialog.addButton(withTitle: "立即激活（实验）") }
       dialog.addButton(withTitle: plan.added.isEmpty ? "等待手动重连" : "仅添加，稍后重连")
-      NSApp.activate(ignoringOtherApps: true)
-      dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-      catalog.screen.center(dialog.window)
-      let choice = dialog.runModal()
+      let choice = dialog.present(on: catalog.screen)
       guard choice == .alertSecondButtonReturn || choice == .alertThirdButtonReturn else { return }
       guard let live = DisplayCatalog(catalog.screen), live.current == catalog.current,
             live.contains(live.current), live.choices(size).isEmpty else {
@@ -665,10 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     dialog.informativeText = details
     dialog.addButton(withTitle: "取消")
     dialog.addButton(withTitle: action)
-    NSApp.activate(ignoringOtherApps: true)
-    dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    external()?.1.center(dialog.window)
-    return dialog.runModal() == .alertSecondButtonReturn
+    return dialog.present(on: external()?.1) == .alertSecondButtonReturn
   }
 
   private func message(_ title: String, _ details: String) {
@@ -677,9 +662,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let dialog = NSAlert()
     dialog.messageText = title
     dialog.informativeText = details
-    NSApp.activate(ignoringOtherApps: true)
-    dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    external()?.1.center(dialog.window)
-    dialog.runModal()
+    _ = dialog.present(on: external()?.1)
   }
 }

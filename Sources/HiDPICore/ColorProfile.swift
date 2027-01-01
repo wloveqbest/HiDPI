@@ -42,7 +42,11 @@ public struct DisplayColor: Equatable, Sendable {
       // A different timing may have its own ColorSync record. Only a
       // confirmed change of factory profile allows a fresh selection.
       let differentRecord = afterPreview && factory != nil && snapshot.factory != nil && factory != snapshot.factory
-      if !differentRecord && (snapshot.selected != selected || !matchesFactory(from: snapshot)) { return .stale }
+      // A newly published factory path can turn an explicit selection into
+      // the equivalent system default without changing the effective color.
+      if !differentRecord && (!matchesFactory(from: snapshot) || target(snapshot.selected) != selected) {
+        return .stale
+      }
     }
     guard desired != nil || factory != nil else { return .missingFactory }
     return .apply(desired)

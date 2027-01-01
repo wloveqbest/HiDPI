@@ -44,8 +44,6 @@ public struct StartupDefaults: Codable, Equatable, Sendable {
 
   public func target(in modes: [AirMode], current: AirMode) -> AirMode? {
     guard isValid else { return nil }
-    let choices = AirProfile.choices(modes, size: size, hiDPI: hiDPI, current: current)
-    guard let milliHz else { return choices.first }
-    return choices.first { $0.milliHz == milliHz }
+    return AirProfile.matchingMode(in: modes, size: size, hiDPI: hiDPI, milliHz: milliHz, current: current)
   }
 }

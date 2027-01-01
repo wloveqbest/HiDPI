@@ -85,6 +85,24 @@ struct ScaleModelTests {
     #expect(AirProfile.canRequest(extra))
   }
 
+  @Test func lateExternalMainHasItsOwnBoundedWait() {
+    let original = mode(1, 75, false), target = mode(2, 75)
+    var login = StartupMode()
+    #expect(login.retryWhileAwaitingTarget() == true)
+    var fast = login
+    #expect(fast.observe([target], current: original) == .apply(target))
+    #expect(fast.retryWhileAwaitingTarget() == false)
+    let retries = (0..<5).map { _ in login.retryWhileAwaitingTarget() }
+    #expect(retries == [true, true, true, false, false])
+    #expect(!login.isFinished)
+    for _ in 0..<4 { #expect(login.observe([original], current: original) == .retry) }
+    #expect(login.observe([original, target], current: original) == .apply(target))
+    var cancelled = StartupMode()
+    cancelled.finish()
+    #expect(cancelled.retryWhileAwaitingTarget() == false)
+    #expect(cancelled.observe([target], current: original) == .done)
+  }
+
   @Test func testLoginWaitsForRealHiDPIAndNeverReapplies() {
     var startup = StartupMode()
     let ordinary = mode(1, 75, false)

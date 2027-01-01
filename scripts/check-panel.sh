@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build
-xcrun swiftc -parse-as-library Sources/HiDPIMenuBar/LaunchAtLogin.swift scripts/check-panel/Login.swift \
+xcrun swiftc -parse-as-library Sources/HiDPIMenuBar/LaunchAtLogin.swift Tests/HiDPICoreTests/TestDefaults.swift \
+  scripts/check-panel/Login.swift \
   -o .build/check-login
 .build/check-login
 flags=()
@@ -26,10 +27,10 @@ if [[ "${1:-}" == --offline ]]; then
   xcrun swiftc -parse-as-library -whole-module-optimization -DHIDPI_OFFLINE -emit-module -emit-object -module-name HiDPICore \
     -emit-module-path "$out/HiDPICore.swiftmodule" -I "$out" \
     Tests/LinuxCoreGraphics/Mock.swift scripts/check-panel/OfflinePanel.swift \
-    Sources/HiDPICore/{ColorProfile,DisplayCatalog,DisplayWindow,ScaleModel,StartupDefaults,HiDPIAvailability}.swift \
+    Sources/HiDPICore/{ColorProfile,DisplayCatalog,DisplayWindow,ScaleModel,StartupDefaults,HiDPIAvailability,HeadlessMode}.swift \
     -o "$out/HiDPICore.o"
   xcrun swiftc -parse-as-library -DHIDPI_OFFLINE -I "$out" \
-    Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
+    Sources/HiDPIMenuBar/{DisplayPanel,DisplayDialogs,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
     "$out/HiDPICore.o" "$out/HDShim.o" -framework IOKit -o "$out/check-panel-lifecycle"
   nm -u "$out/check-panel-lifecycle" > "$out/symbols"
   if grep -Eq '_(CGBeginDisplayConfiguration|CGConfigureDisplayWithDisplayMode|CGCompleteDisplayConfiguration|ColorSyncDeviceSetCustomProfiles)$' "$out/symbols"; then
@@ -50,7 +51,7 @@ else
   modules="$bin/Modules"
 fi
 xcrun swiftc -parse-as-library -I "$modules" -Xcc "-fmodule-map-file=$map" \
-  Sources/HiDPIMenuBar/{DisplayPanel,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
+  Sources/HiDPIMenuBar/{DisplayPanel,DisplayDialogs,PanelModel,StartupEditor}.swift Sources/hidpi/PreviewCountdown.swift scripts/check-panel/Lifecycle.swift \
   "${objects[@]}" -framework IOKit -framework ColorSync -o .build/check-panel-lifecycle
 .build/check-panel-lifecycle
 xcrun swiftc Sources/HiDPICore/{DisplayCatalog,ScaleModel,StartupDefaults,ScaleOverride,HiDPIAvailability}.swift \

@@ -35,7 +35,7 @@ private struct Failure: LocalizedError {
 }
 
 /// All filesystem and preference locations come from the caller. Tests use a
-/// private directory tree and a disposable preferences suite.
+/// private directory tree and in-memory preferences.
 struct LoginRegistration {
   let app: URL
   let roots: [URL]
@@ -112,6 +112,9 @@ struct LoginRegistration {
     guard file[.type] as? FileAttributeType == .typeRegular,
           (file[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
           (file[.referenceCount] as? NSNumber)?.intValue == 1,
+          let permissions = (file[.posixPermissions] as? NSNumber)?.intValue,
+          permissions & 0o022 == 0,
+          let bytes = (file[.size] as? NSNumber)?.uint64Value, (1...65536).contains(bytes),
           let plist = try PropertyListSerialization.propertyList(
             from: Data(contentsOf: agentURL), format: nil) as? NSDictionary,
           let args = plist["ProgramArguments"] as? [String],

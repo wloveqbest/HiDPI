@@ -64,6 +64,25 @@ struct StartupDefaultsTests {
     #expect(follow.target(in: [current], current: current) == nil)
   }
 
+  @Test func singleTargetMatchesMenuForExactAndFollowCurrentRates() {
+    let partial = AirMode(id: 9, size: size, pixels: DesktopSize(4096, 1152), hz: 60)
+    let modes = [mode(1, 0), mode(2, 59.94), mode(3, 60), mode(4, 60), mode(5, 75),
+                 mode(6, 75, high: false), mode(7, 60, high: false), partial]
+    let rates: [Int?] = [nil, 0, 59_940, 59_941, 60_000, 75_000]
+    for list in [modes, Array(modes.reversed()), [partial]] {
+      for current in [modes[0], modes[2], modes[3], modes[5], mode(10, 59.97)] {
+        for high in [false, true] {
+          let menu = AirProfile.choices(list, size: size, hiDPI: high, current: current)
+          for rate in rates {
+            let saved = StartupDefaults(size: size, hiDPI: high, milliHz: rate, color: .unchanged)
+            let expected = menu.first { rate == nil || $0.milliHz == rate }
+            #expect(saved.target(in: list, current: current) == expected)
+          }
+        }
+      }
+    }
+  }
+
   @Test func testKnownNonWidescreenModeCanBeSaved() {
     let other = DesktopSize(1280, 1024)
     let ordinary = AirMode(id: 20, size: other, pixels: other, hz: 75)

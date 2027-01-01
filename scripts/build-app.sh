@@ -11,7 +11,7 @@ APP_NAME="HiDPI"
 BUNDLE_ID="pro.local.hidpi.air"
 VERSION="$(sed -n 's/^public let hidpiVersion = "\([0-9][0-9.]*\)"$/\1/p' Sources/HiDPICore/DisplayCatalog.swift)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式错误" >&2; exit 1; }
-BUILD=203
+BUILD=214
 DIST="$ROOT/dist"
 OUTPUT="$DIST/$APP_NAME.app"
 DMG="$APP_NAME-$VERSION.dmg"
@@ -49,7 +49,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN_DIR/HiDPIMenuBar" "$APP/Contents/MacOS/hidpi"
 cp "$BIN_DIR/hidpi" "$APP/Contents/MacOS/hidpi-cli"
-/usr/bin/strip -S -x "$APP/Contents/MacOS/hidpi" "$APP/Contents/MacOS/hidpi-cli"
+MIRROR="$APP/Contents/MacOS/HiDPIMirror"
+xcrun clang -std=c11 -Os -mmacosx-version-min=12.0 -Wall -Wextra -Werror -Wl,-dead_strip \
+  scripts/headless/HiDPIMirror.c -framework CoreGraphics -framework CoreFoundation -framework SystemConfiguration -o "$MIRROR"
+/usr/bin/strip -S -x "$APP/Contents/MacOS/hidpi" "$APP/Contents/MacOS/hidpi-cli" "$MIRROR"
+codesign --force --sign - --identifier "$BUNDLE_ID.mirror" "$MIRROR"
+MIRROR_SHA="$(shasum -a 256 "$MIRROR" | awk '{print $1}')"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -63,6 +68,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>HiDPIMirrorSHA256</key><string>$MIRROR_SHA</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -99,6 +105,8 @@ codesign --force --sign - "$APP"
 
 echo "==> 校验"
 codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | sed 's/^/    /'
+codesign --verify --strict -R='identifier "pro.local.hidpi.air.mirror"' "$MIRROR"
+[[ "$(shasum -a 256 "$MIRROR" | awk '{print $1}')" == "$MIRROR_SHA" ]]
 plist="$APP/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$VERSION" &&
    "$(plutil -extract CFBundleVersion raw "$plist")" == "$BUILD" ]] || {

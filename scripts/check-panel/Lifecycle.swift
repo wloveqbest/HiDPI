@@ -9,20 +9,33 @@ import QuartzCore
   }
   @MainActor static func check() throws {
     _ = NSApplication.shared
-    let countdown = PreviewCountdown()
-    guard let bar = countdown.subviews.first(where: { $0 is NSProgressIndicator }) as? NSProgressIndicator,
-          let label = countdown.subviews.first(where: { $0 is NSTextField }) as? NSTextField,
-          !bar.isIndeterminate, bar.maxValue == 15, bar.doubleValue == 15,
-          !label.frame.intersects(bar.frame), countdown.bounds.contains(bar.frame) else {
-      throw DisplayFailure("预览倒计时初始状态错误。")
-    }
-    for seconds in (1...15).reversed() {
-      countdown.update(seconds)
-      guard label.stringValue == "\(seconds) 秒后自动恢复", bar.doubleValue == Double(seconds) else {
-        throw DisplayFailure("预览倒计时与进度不符。")
+    let original = "1920×1080 HiDPI · 75 Hz"
+    let target = "2048×1152 HiDPI · 59.94 Hz"
+    for startup in [false, true] {
+      let confirmation = PreviewConfirmation(initial: original, target: target, forStartup: startup)
+      let alert = confirmation.alert
+      alert.layout()
+      guard PreviewConfirmation.seconds == 15, let label = alert.accessoryView as? NSTextField,
+            label.stringValue == "15 秒后自动恢复", label.alignment == .center,
+            !label.isEditable, label.subviews.isEmpty, label.frame.height <= 22,
+            alert.informativeText.contains(original), alert.informativeText.contains(target),
+            alert.informativeText.contains("默认设置") == startup,
+            alert.buttons.map(\.title) == ["恢复原样", startup ? "确认并继续" : "保留至注销"],
+            alert.buttons.map(\.keyEquivalent) == ["\r", ""] else {
+        throw DisplayFailure("预览确认框布局、说明或默认按键错误。")
+      }
+      let frame = label.frame
+      for seconds in (1...15).reversed() {
+        confirmation.update(seconds)
+        guard label.stringValue == "\(seconds) 秒后自动恢复",
+              label.accessibilityLabel() == label.stringValue, label.frame == frame,
+              label.intrinsicContentSize.width <= frame.width,
+              label.intrinsicContentSize.height <= frame.height else {
+          throw DisplayFailure("倒计时文字、辅助功能或尺寸错误。")
+        }
       }
     }
-    print("Preview countdown OK · 15 steps · native label and progress bar")
+    print("Preview countdown OK · native text only · 15 steps · temporary and startup · Return restores")
     #if HIDPI_OFFLINE
     let id = OfflinePanel.configure()
     defer { precondition(MockScreen.s.logs.isEmpty, "Unexpected display write from the panel") }
@@ -36,6 +49,7 @@ import QuartzCore
     let screen = PanelModel.Screen(name: "H27T22C", identity: id, current: mode, profile: profile)
     let model = PanelModel(display: screen, awake: false, login: true, pending: nil)
     guard let catalog = DisplayCatalog(id) else { throw DisplayFailure("无法获取档位。") }
+    try checkCustomPrompt(catalog)
     #if HIDPI_OFFLINE
     guard catalog.availability(of: catalog.quickMode(DesktopSize(1280, 720))) == .native,
           catalog.availability(of: mode) == .scaled,
@@ -95,7 +109,8 @@ import QuartzCore
       }
     }
     try checkPosition()
-    let waiting = DisplayPanel(model: PanelModel(display: nil, awake: false, login: true, pending: nil)) { actions.append($0) }
+    let waitingModel = PanelModel(display: nil, awake: false, login: true, pending: nil, headlessStatus: { .enabled })
+    let waiting = DisplayPanel(model: waitingModel) { actions.append($0) }
     guard waiting.bounds.size == NSSize(width: 248, height: 98),
           waiting.subviews.filter({ $0 is NSButton && !$0.isHidden }).count == 1,
           !waiting.makeMenu(.more).items.contains(where: { $0.title == "默认设置" }),
@@ -105,6 +120,20 @@ import QuartzCore
     try checkControls(in: waiting, switches: 2)
     for view in [panel, waiting] {
       let menu = view.makeMenu(.more)
+      let enabled = view === waiting
+      let items = menu.items.indices.filter { menu.items[$0].title == "无头模式" }
+      guard items.count == 1, let toggle = items.first, menu.items[toggle].isEnabled,
+            menu.item(withTitle: "更新镜像助手…") == nil,
+            menu.items[toggle].state == (enabled ? .on : .off),
+            menu.items[toggle].toolTip?.contains("管理员") == true else {
+        throw DisplayFailure("无头模式菜单状态或授权说明有误。")
+      }
+      menu.performActionForItem(at: toggle)
+      guard actions.count == 1, case .headless(let requested) = actions.first, requested != enabled,
+            view.makeMenu(.more).item(withTitle: "无头模式")?.state == (enabled ? .on : .off) else {
+        throw DisplayFailure("无头模式操作错误，或授权成功前已更改勾选状态。")
+      }
+      actions.removeAll()
       let about = menu.items.indices.filter { menu.items[$0].attributedTitle?.string == "关于 HiDPI\tv\(hidpiVersion)" }
       guard about.count == 1, let index = about.first, menu.items[index].toolTip == hidpiRelease,
             menu.items.last?.title == "退出 HiDPI" else { throw DisplayFailure("关于菜单的版本号或位置不正确。") }
@@ -112,6 +141,39 @@ import QuartzCore
       guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于菜单操作错误。") }
       actions.removeAll()
     }
+    var outdated = waitingModel
+    var reads = 0
+    outdated.headlessStatus = { reads += 1; return .updateAvailable }
+    let previous = DisplayPanel(model: outdated) { actions.append($0) }
+    guard reads == 0 else { throw DisplayFailure("未打开菜单时不应读取助手。") }
+    let upgrades = previous.makeMenu(.more)
+    guard reads == 1, upgrades.item(withTitle: "无头模式")?.state == .on,
+          let upgrade = upgrades.items.firstIndex(where: { $0.title == "更新镜像助手…" && $0.isEnabled }),
+          let disable = upgrades.items.firstIndex(where: { $0.title == "无头模式" && $0.isEnabled }) else {
+      throw DisplayFailure("旧版助手应保留勾选和单独的更新入口。")
+    }
+    upgrades.performActionForItem(at: upgrade)
+    upgrades.performActionForItem(at: disable)
+    guard actions.count == 2, case .headless(true) = actions.first, case .headless(false) = actions.last else {
+      throw DisplayFailure("更新与关闭镜像助手的操作错误。")
+    }
+    actions.removeAll()
+    var incomplete = waitingModel
+    incomplete.headlessStatus = { .incomplete }
+    let damaged = DisplayPanel(model: incomplete) { actions.append($0) }
+    let repair = damaged.makeMenu(.more)
+    guard repair.item(withTitle: "无头模式") == nil,
+          let fix = repair.items.firstIndex(where: { $0.title == "修复无头模式…" }),
+          let remove = repair.items.firstIndex(where: { $0.title == "移除登录前注册项…" }) else {
+      throw DisplayFailure("助手缺失时应提供修复和移除入口。")
+    }
+    repair.performActionForItem(at: fix)
+    repair.performActionForItem(at: remove)
+    guard actions.count == 2, case .headless(true) = actions.first, case .headless(false) = actions.last else {
+      throw DisplayFailure("助手修复和移除请求错误。")
+    }
+    actions.removeAll()
+    print("Headless menu OK · lazy check · enable, update, repair and remove · no optimistic checkmark")
     func button(_ title: String) throws -> NSButton {
       guard let b = panel.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.title == title && !$0.isHidden })
         else { throw DisplayFailure("缺少按钮 \(title)") }
@@ -143,6 +205,20 @@ import QuartzCore
       }
       menu.performActionForItem(at: index)
     }
+    func key(_ text: String, _ code: UInt16, repeatKey: Bool = false) throws -> NSEvent {
+      guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+              timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text,
+              charactersIgnoringModifiers: text, isARepeat: repeatKey, keyCode: code) else {
+        throw DisplayFailure("无法构造键盘测试事件。")
+      }
+      return event
+    }
+    let escape = try key("\u{1b}", 53)
+    let enter = try key("\r", 36)
+    let keypad = try key("\u{3}", 76)
+    let heldReturn = try key("\r", 36, repeatKey: true)
+    let more = panel.subviews.first { $0.accessibilityLabel() == "更多选项" }
+    let checkFocus = more?.acceptsFirstResponder == true && window.makeFirstResponder(more) && window.firstResponder === more
     guard let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ",",
             charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43),
@@ -152,8 +228,11 @@ import QuartzCore
       throw DisplayFailure("默认设置快捷键未生效或重复打开。")
     }
     try checkPosition()
-    panel.cancelOperation(nil)
-    guard panel.editor == nil, case .endEditing = actions.first, actions.count == 1 else {
+    let previousRates = panel.makeMenu(.rate)
+    guard !checkFocus || window.firstResponder !== more,
+          panel.performKeyEquivalent(with: heldReturn), actions.isEmpty,
+          panel.performKeyEquivalent(with: escape), !checkFocus || window.firstResponder === more,
+          panel.editor == nil, case .endEditing = actions.first, actions.count == 1 else {
       throw DisplayFailure("快捷键打开后无法原位返回。")
     }
     #if HIDPI_OFFLINE
@@ -178,7 +257,8 @@ import QuartzCore
     guard panel.editor?.draft == saved, actions.isEmpty else { throw DisplayFailure("默认设置回显错误。") }
     panel.chooseFile("/dev/null")
     guard panel.editor?.draft == saved, !(try button("保存")).isEnabled,
-          panel.editor?.hint.contains("文件无效") == true, actions.isEmpty else {
+          panel.editor?.hint.contains("文件无效") == true, panel.performKeyEquivalent(with: enter),
+          actions.isEmpty else {
       throw DisplayFailure("无效颜色文件覆盖了草稿，或仍可保存。")
     }
     try choose(.rate, "沿用当前刷新率")
@@ -192,8 +272,10 @@ import QuartzCore
     }
     panel.chooseFile("/dev/null")
     try click("使用当前设置")
-    guard panel.editor?.draft == initial, try button("保存").isEnabled else {
-      throw DisplayFailure("使用当前设置后仍有文件错误。")
+    previousRates.performActionForItem(at: 0)
+    guard panel.editor?.draft == initial, try button("保存").isEnabled,
+          panel.performKeyEquivalent(with: heldReturn), actions.isEmpty else {
+      throw DisplayFailure("旧菜单或长按回车影响了当前草稿。")
     }
     try choose(.rate, "沿用当前刷新率")
     guard panel.editor?.draft.milliHz == nil, panel.editor?.canSave == true,
@@ -242,15 +324,22 @@ import QuartzCore
     try checkPosition()
     guard panel.editor?.draft == saved else { throw DisplayFailure("取消后意外保留草稿。") }
     try click("使用当前设置")
+    guard panel.performKeyEquivalent(with: keypad),
+          actions.count == 1, case .saveDefaults(let draft) = actions.first, draft == initial else {
+      throw DisplayFailure("小键盘回车没有正确传递保存操作。")
+    }
+    actions.removeAll()
     try click("保存")
-    guard actions.count == 1, case .saveDefaults(let draft) = actions.first, draft == initial else {
-      throw DisplayFailure("保存操作未正确传递。")
+    guard actions.count == 1, case .saveDefaults(let clicked) = actions.first, clicked == initial else {
+      throw DisplayFailure("保存按钮与键盘操作不一致。")
     }
     let staleMenu = panel.makeMenu(.rate)
     panel.setSaving(true)
     panel.cancelOperation(nil)
     staleMenu.performActionForItem(at: 0)
-    guard panel.subviews.compactMap({ $0 as? NSControl }).allSatisfy({ !$0.isEnabled }),
+    guard panel.performKeyEquivalent(with: escape), panel.performKeyEquivalent(with: enter),
+          try button("保存").accessibilityHelp() == "正在保存…",
+          panel.subviews.compactMap({ $0 as? NSControl }).allSatisfy({ !$0.isEnabled }),
           actions.count == 1, panel.editor?.draft == initial, panel.accessibilityHelp() == "正在保存…" else {
       throw DisplayFailure("保存过程中仍可修改草稿或取消。")
     }
@@ -259,6 +348,7 @@ import QuartzCore
       throw DisplayFailure("保存后控件未恢复。")
     }
     print("About menu OK · \(hidpiRelease) · connected and waiting · saving locks draft")
+    print("Editor keyboard OK · Esc · keypad Enter · held Return · stale draft menu · focus \(checkFocus ? "returned" : "unavailable")")
     try checkPosition()
     let invalid = StartupDefaults(size: mode.size, hiDPI: mode.hiDPI, milliHz: 12345, color: .system)
     let missing = StartupEditor(catalog: catalog, profile: profile, saved: invalid, login: false)
@@ -319,7 +409,8 @@ import QuartzCore
       density.sendAction(density.action, to: density.target)
       try click("恢复初始值")
       try click("保存")
-      guard actions.isEmpty, density.state == state, panel.editor?.draft == saved else {
+      guard panel.performKeyEquivalent(with: enter), actions.isEmpty,
+            density.state == state, panel.editor?.draft == saved else {
         throw DisplayFailure("进场期间不应改变草稿或保存。")
       }
     }
@@ -339,8 +430,8 @@ import QuartzCore
     let save = try button("保存")
     guard hit(save) === save else { throw DisplayFailure("滑动结束后保存按钮不可点击。") }
     try click("使用当前设置")
-    try click("保存")
-    guard actions.count == 1, case .saveDefaults(let request) = actions.first, request == initial else {
+    guard panel.performKeyEquivalent(with: enter), actions.count == 1,
+          case .saveDefaults(let request) = actions.first, request == initial else {
       throw DisplayFailure("过渡中保存回调异常。")
     }
     panel.setSaving(true)
@@ -367,8 +458,13 @@ import QuartzCore
     guard actions.count == 2, case .endEditing = actions.last else { throw DisplayFailure("取消失败。") }
     try openDefaults(in: panel)
     try checkSlide(.fromRight, duration: 0.28)
+    let detachedMenu = panel.makeMenu(.profile)
     let root = panel.layer
     window.contentView = nil
+    guard let fileItem = detachedMenu.items.firstIndex(where: { $0.title == "选取其他描述文件…" }) else {
+      throw DisplayFailure("缺少选取颜色描述文件入口。")
+    }
+    detachedMenu.performActionForItem(at: fileItem)
     guard root?.animation(forKey: kCATransition) == nil, panel.window == nil,
           actions.count == 2, try id.startupStore.load() == saved else {
       throw DisplayFailure("关闭时过渡未清理或默认值发生变化。")
@@ -451,11 +547,56 @@ import QuartzCore
     }
     actions.removeAll()
 
+    // One 2×-only size, one 1×-only size, and no 1600×900 mode at all.
+    fixture.expanded.append(.init(50, 1280, 720, 2, 75))
+    fixture.current = fixture.expanded.first { $0.ioDisplayModeID == 2 }
+    let limited = try makePanel()
+    let rows = limited.model.choices(.resolution)
+    guard let normal = rows.first(where: { $0.title == "2560×1440" }),
+          normal.detail == HiDPIAvailability.missing.rawValue, normal.tip?.contains("预览") == true,
+          case .select(let mode)? = normal.action, !mode.hiDPI,
+          let missing = rows.first(where: { $0.title == "1600×900" }),
+          missing.detail == "补建 HiDPI…", missing.tip?.contains("授权") == true,
+          case .add(let size)? = missing.action, size == DesktopSize(1600, 900) else {
+      throw DisplayFailure("普通预览和补建档位必须可区分。")
+    }
+    guard limited.performKeyEquivalent(with: shortcut), limited.editor != nil,
+          let toggle = limited.subviews.first(where: { $0 is NSSwitch && $0.tag == 0 }) as? NSSwitch else {
+      throw DisplayFailure("无法编辑单一密度档位。")
+    }
+    for (title, tip) in [("1280×720", "此尺寸不支持 1×"), ("2560×1440", "此尺寸不支持 HiDPI")] {
+      let menu = limited.makeMenu(.resolution)
+      // NSMenuItem.title can include the attributed detail after the tab.
+      guard let index = menu.items.firstIndex(where: { $0.title.components(separatedBy: "\t").first == title && $0.isEnabled }) else {
+        throw DisplayFailure("缺少单一密度档位 \(title) · \(menu.items.map(\.title))")
+      }
+      menu.performActionForItem(at: index)
+      if toggle.isEnabled {
+        toggle.state = .off
+        toggle.sendAction(toggle.action, to: toggle.target)
+      }
+      guard !toggle.isEnabled, toggle.toolTip == tip, toggle.accessibilityHelp() == tip,
+            limited.editor?.canSave == true, actions.isEmpty else {
+        throw DisplayFailure("单一密度开关的禁用提示不正确。")
+      }
+    }
+    limited.setSaving(true)
+    guard toggle.accessibilityHelp() == "正在保存…",
+          limited.subviews.filter({ $0.accessibilityHelp() == "正在保存…" }).count >= 4 else {
+      throw DisplayFailure("保存时的行和开关缺少辅助说明。")
+    }
+    limited.setSaving(false)
+    guard toggle.accessibilityHelp() == "此尺寸不支持 HiDPI" else {
+      throw DisplayFailure("保存后未恢复密度提示。")
+    }
+
     fixture.current = fixture.original
     fixture.model = 0x1234
     let other = try makePanel()
     let label = "自定义 HiDPI…"
-    guard !other.makeMenu(.resolution).items.contains(where: { $0.title == label }) else {
+    guard !other.makeMenu(.resolution).items.contains(where: { $0.title == label }),
+          let unavailable = other.model.choices(.resolution).first(where: { $0.title == "1600×900" }),
+          unavailable.detail == "不可用", unavailable.action == nil else {
       throw DisplayFailure("其他外屏没有非常用档位时不应提供补建入口。")
     }
     fixture.expanded.append(.init(49, 1720, 720, 2, 75))
@@ -550,4 +691,37 @@ import QuartzCore
     print("Color drafts OK · unreadable selection, mode-only save, duplicate names, built-in Display P3")
   }
   #endif
+
+  @MainActor private static func checkCustomPrompt(_ catalog: DisplayCatalog) throws {
+    let prompt = CustomResolutionPrompt(catalog)
+    prompt.alert.layout()
+    let next = prompt.alert.buttons[0]
+    let hint = prompt.hint
+    guard prompt.alert.buttons[1].keyEquivalent == "\u{1b}",
+          !prompt.input.frame.intersects(hint.frame),
+          prompt.alert.window.initialFirstResponder === prompt.input else {
+      throw DisplayFailure("自定义尺寸输入框布局或键盘焦点错误。")
+    }
+    func check(_ text: String, _ enabled: Bool, _ expected: String) throws {
+      prompt.input.stringValue = text
+      prompt.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: prompt.input))
+      guard next.isEnabled == enabled, hint.stringValue.contains(expected),
+            hint.intrinsicContentSize.width <= hint.frame.width,
+            prompt.input.accessibilityHelp() == hint.stringValue else {
+        throw DisplayFailure("自定义尺寸提示错误：\(text) \(hint.stringValue)")
+      }
+    }
+    for raw in ["", "720", "1920×", "1920x1080x2", "0*900", "-10x720", "\(Int.max)X360"] {
+      try check(raw, false, "正整数")
+    }
+    #if HIDPI_OFFLINE
+    try check("1920×1080", false, "当前")
+    for separator in ["×", "X", "x", "*", "＊", "Ｘ"] {
+      try check(" 1600 \(separator) 900 ", true, "3200×1800")
+    }
+    try check("2240×1260", true, "补建")
+    try check("9999x1000", false, "范围")
+    #endif
+    print("Custom input OK · inline validation, focus, sizing, no writes")
+  }
 }

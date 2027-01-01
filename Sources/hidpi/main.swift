@@ -52,17 +52,9 @@ import HDShim
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
   app.finishLaunching()
-  let dialog = NSAlert()
-  dialog.alertStyle = .informational
-  dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-  dialog.messageText = "保留新的显示设置吗？"
-  dialog.addButton(withTitle: "恢复原样").keyEquivalent = "\r"
-  dialog.addButton(withTitle: request.forStartup ? "确认并继续" : "保留至注销").keyEquivalent = ""
-  let countdown = PreviewCountdown()
-  dialog.accessoryView = countdown
-  dialog.informativeText = "预览  \(request.target.title)\n原来  \(request.initial.title)\n看不清画面时，无需操作。"
-
-  if request.forStartup { dialog.informativeText += "\n确认后会应用颜色并保存默认设置。" }
+  let confirmation = PreviewConfirmation(initial: request.initial.title, target: request.target.title,
+                                         forStartup: request.forStartup)
+  let dialog = confirmation.alert
 
   // Termination (including SIGALRM if AppKit hangs) ends the app-only transaction.
   guard getppid() == parent, screen.isMainExternal else { return 2 }
@@ -74,7 +66,7 @@ import HDShim
   }
   app.activate(ignoringOtherApps: true)
   screen.center(dialog.window)
-  let deadline = ProcessInfo.processInfo.systemUptime + Double(PreviewCountdown.seconds)
+  let deadline = ProcessInfo.processInfo.systemUptime + Double(PreviewConfirmation.seconds)
   let timer = Timer(timeInterval: 1, repeats: true) { _ in
     MainActor.assumeIsolated {
       let left = Int(ceil(deadline - ProcessInfo.processInfo.systemUptime))
@@ -82,7 +74,7 @@ import HDShim
           DisplayCatalog.read(screen.id) != request.target {
         NSApp.abortModal()
       } else {
-        countdown.update(left)
+        confirmation.update(left)
       }
     }
   }

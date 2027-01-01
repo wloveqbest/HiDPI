@@ -4,11 +4,12 @@ import HiDPICore
 enum PanelAction {
   case select(AirMode), add(DesktopSize), custom, profile(String?), chooseProfile
   case editDefaults, draft(StartupEditor.Change), chooseDraftFile, endEditing, saveDefaults(StartupDefaults)
-  case startupInfo, awake(Bool), login(Bool), density(Bool), restore, cancelWaiting, about, quit, refresh
+  case startupInfo, awake(Bool), login(Bool), headless(Bool), density(Bool), restore, cancelWaiting, about, quit, refresh
 
   var menuSymbol: String? {
     switch self {
     case .editDefaults: return "slider.horizontal.3"
+    case .headless: return "rectangle.on.rectangle"
     case .refresh: return "arrow.clockwise"
     case .select: return "display"
     case .restore: return "arrow.uturn.backward"
@@ -70,6 +71,8 @@ struct Option {
   var login: Bool
   let pending: DesktopSize?
   var startupNote: String? = nil
+  // Read the system registration only when opening More or inspecting the menu.
+  var headlessStatus: @MainActor () -> MirrorStatus = { .disabled }
 
   func choices(_ picker: Picker) -> [Option] {
     if picker == .more {
@@ -78,8 +81,21 @@ struct Option {
       if let d = display, d.identity.supportsStartup {
         if live != nil { rows.append(Option("默认设置", .editDefaults, tip: d.saved?.summary)) }
         if let startupNote { rows.append(Option("启动时未完全应用，查看原因…", .startupInfo, tip: startupNote)) }
-        if !rows.isEmpty { rows.append(.divider) }
       }
+      let status = headlessStatus()
+      let enabled = status == .enabled || status == .updateAvailable
+      let tip = enabled ? "卸载登录前镜像助手，当前画面不变。需要管理员授权。"
+                        : "登录前以 H27T22C 为主屏自动镜像。需要管理员授权安装助手。"
+      if status == .incomplete {
+        rows.append(Option("修复无头模式…", .headless(true), tip: "镜像助手缺失或异常。需要管理员授权。"))
+        rows.append(Option("移除登录前注册项…", .headless(false), tip: "需要管理员授权。保留未通过校验的文件。"))
+      } else {
+        rows.append(Option("无头模式", .headless(!enabled), checked: enabled, tip: tip))
+      }
+      if status == .updateAvailable {
+        rows.append(Option("更新镜像助手…", .headless(true), tip: "需要管理员授权。更新后在下次登录前生效。"))
+      }
+      rows.append(.divider)
       rows.append(Option("重新检测显示器", .refresh))
       if let d = display, d.current.size != AirProfile.recommended || !d.current.hiDPI,
          let home = live?.choices(AirProfile.recommended).first {
@@ -121,17 +137,24 @@ struct Option {
     }
     let canAdd = (try? d.identity.overrideStore()) != nil
     var rows = AirProfile.commonSizes.map { size in
-      let mode = c.quickMode(size)
+      guard let mode = c.quickMode(size) else {
+        return Option(size.description, canAdd ? .add(size) : nil, isDefault: size == saved?.size,
+                      detail: canAdd ? "补建 HiDPI…" : "不可用",
+                      tip: canAdd ? "系统未提供此尺寸，补建 HiDPI 可能需要管理员授权。" : "系统未提供此尺寸。")
+      }
       let kind = c.availability(of: mode)
       let current = size == d.current.size
       // This picker changes desktop size. Reselecting the checked 1× row must
       // not implicitly enable 2×. The adjacent label describes availability.
       let target = current ? d.current : mode
-      let action = target.map(PanelAction.select) ?? (canAdd ? .add(size) : nil)
-      let tip = kind.detail + (mode.map { "\n渲染 \($0.pixels) · \($0.rateText)" } ?? "")
-      let hint = current && !d.current.hiDPI ? "当前为 1×。请使用“启用 HiDPI”开关。\n" + tip : tip
-      return Option(size.description, action, checked: current, isDefault: size == saved?.size,
-                    detail: kind.rawValue, tip: hint)
+      let hint: String
+      if current && !d.current.hiDPI {
+        hint = mode.hiDPI || canAdd ? "当前为 1×。请使用“启用 HiDPI”开关。" : "当前为 1×，此尺寸不支持 HiDPI。"
+      } else {
+        hint = mode.hiDPI ? kind.detail : "此尺寸仅可预览普通 1× 模式。"
+      }
+      return Option(size.description, .select(target), checked: current, isDefault: size == saved?.size,
+                    detail: kind.rawValue, tip: "\(hint)\n渲染 \(mode.pixels) · \(mode.rateText)")
     }
     // Other main displays can still preview existing non-preset 2× modes.
     if canAdd || c.modes.contains(where: { $0.hiDPI && !AirProfile.commonSizes.contains($0.size) }) {
@@ -153,6 +176,13 @@ struct Option {
       }
       print("HiDPI", d.current.hiDPI, "刷新率", d.current.rateText, "颜色描述文件", d.profileName)
     } else { print("请连接外屏并设为主屏") }
-    print("常亮", awake, "开机自启", login)
+    let state: String
+    switch headlessStatus() {
+    case .disabled: state = "false"
+    case .enabled: state = "true"
+    case .updateAvailable: state = "true 助手待更新"
+    case .incomplete: state = "false 注册不完整"
+    }
+    print("常亮", awake, "开机自启", login, "无头模式", state)
   }
 }

@@ -52,7 +52,7 @@ public struct ActivationCheck: Sendable {
 
     let target: AirMode?
     if let requested {
-      target = AirProfile.choices(modes, size: requested, hiDPI: true, current: original).first
+      target = AirProfile.matchingMode(in: modes, size: requested, hiDPI: true, current: original)
     } else {
       target = fallback
     }

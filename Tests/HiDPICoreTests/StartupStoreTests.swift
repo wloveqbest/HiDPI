@@ -49,28 +49,12 @@ struct StartupStoreTests {
     #expect(!login.needsDetection(hasPending: false))
   }
 
-  private final class CorruptingDefaults: UserDefaults {
-    var failNextWrite = false
-
-    override func set(_ value: Any?, forKey key: String) {
-      if failNextWrite {
-        failNextWrite = false
-        super.set(Data("corrupt".utf8), forKey: key)
-      } else {
-        super.set(value, forKey: key)
-      }
-    }
-  }
-
   private let key = "startupDefaults.4d67.2753"
   private let saved = StartupDefaults(size: DesktopSize(2048, 1152), hiDPI: true, milliHz: 59940,
                                       color: .file("/Library/ColorSync/Profiles/外屏.icc"))
 
   private func isolated(_ run: (UserDefaults) throws -> Void) throws {
-    let name = "HiDPIAir.StartupStoreTests." + UUID().uuidString
-    let preferences = try #require(UserDefaults(suiteName: name))
-    defer { preferences.removePersistentDomain(forName: name) }
-    try run(preferences)
+    try run(TestDefaults())
   }
 
   @Test func firstReadIsNonMutatingAndRoundTripPreservesChoices() throws {
@@ -129,9 +113,7 @@ struct StartupStoreTests {
   }
 
   @Test func failedReadbackRestoresPreviousBytesOrAbsence() throws {
-    let name = "HiDPIAir.StartupStoreTests." + UUID().uuidString
-    let defaults = try #require(CorruptingDefaults(suiteName: name))
-    defer { defaults.removePersistentDomain(forName: name) }
+    let defaults = TestDefaults()
     let store = StartupStore(serial: 0, defaults: defaults)
     defaults.failNextWrite = true
     #expect(throws: DisplayFailure.self) { try store.save(.standard) }

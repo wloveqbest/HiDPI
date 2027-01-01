@@ -6,7 +6,7 @@ import CoreGraphics
 import IOKit.graphics
 #endif
 
-public let hidpiVersion = "2.0.3"
+public let hidpiVersion = "2.1.4"
 public let hidpiRelease = "HiDPI v\(hidpiVersion)"
 
 public struct DisplayIdentity: Codable, Equatable, Sendable {
@@ -108,10 +108,11 @@ public struct DisplayCatalog {
   }
 
   private static func describe(_ mode: CGDisplayMode) -> AirMode? {
-    guard mode.width > 0, mode.height > 0, mode.pixelWidth > 0, mode.pixelHeight > 0 else { return nil }
+    let size = DesktopSize(mode.width, mode.height)
+    let pixels = DesktopSize(mode.pixelWidth, mode.pixelHeight)
+    guard size.width > 0, size.height > 0, pixels.width > 0, pixels.height > 0 else { return nil }
     let rate = mode.refreshRate
-    let item = AirMode(id: mode.ioDisplayModeID, size: DesktopSize(mode.width, mode.height),
-                       pixels: DesktopSize(mode.pixelWidth, mode.pixelHeight), hz: rate)
+    let item = AirMode(id: mode.ioDisplayModeID, size: size, pixels: pixels, hz: rate)
     // Only an actual zero denotes automatic refresh. Invalid readings must
     // never shadow a real automatic mode with the same mode number.
     guard rate == 0 || (1..<10_000_000).contains(item.milliHz) else { return nil }
@@ -156,10 +157,13 @@ public struct DisplayCatalog {
   public func switchTo(_ mode: AirMode, keepForSession: Bool, expecting before: AirMode,
                        requiring fallback: AirMode? = nil) throws {
     let preview = !keepForSession || fallback != nil
-    guard before == current, contains(mode), let live = Self(screen), live.current == before,
-          preview ? live.contains(before) : live.listsCurrentRendering,
-          fallback.map({ live.contains($0) }) ?? true,
-          let handle = live.refs[mode], screen.isMainExternal else {
+    func liveTarget() -> CGDisplayMode? {
+      guard let live = Self(screen), live.current == before,
+            preview ? live.contains(before) : live.listsCurrentRendering,
+            fallback.map({ live.contains($0) }) ?? true, screen.isMainExternal else { return nil }
+      return live.refs[mode]
+    }
+    guard before == current, contains(mode), let handle = liveTarget() else {
       throw DisplayFailure("显示器或模式已变化，请重新读取档位。")
     }
     var config: CGDisplayConfigRef?
@@ -171,9 +175,11 @@ public struct DisplayCatalog {
       CGCancelDisplayConfiguration(config)
       throw DisplayFailure("系统拒绝了这个档位（\(result.rawValue)）。")
     }
-    guard screen.isMainExternal, Self.read(screen.id) == before else {
+    // WindowServer can retire the target or the preview's rollback mode
+    // while staging, even when the displayed mode still reads as before.
+    guard liveTarget() != nil else {
       CGCancelDisplayConfiguration(config)
-      throw DisplayFailure("显示配置期间外屏或原档位发生变化，已取消切换。")
+      throw DisplayFailure("显示配置期间外屏或可用档位发生变化，已取消切换。")
     }
     let scope: CGConfigureOption = keepForSession ? .forSession : [] // zero = forAppOnly
     let done = CGCompleteDisplayConfiguration(config, scope)

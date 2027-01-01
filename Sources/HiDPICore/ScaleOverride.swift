@@ -326,7 +326,11 @@ public struct ScaleOverride {
   // Keep individual AppleScript string literals short, even when the user
   // already has a large set of custom modes or color calibration metadata.
   func authorizationSource(for change: Transaction) throws -> String {
-    var shell = try command(for: change)[...]
+    Self.authorizationSource(shell: try command(for: change))
+  }
+
+  static func authorizationSource(shell command: String) -> String {
+    var shell = command[...]
     var source = "set shellCommand to \"\"\n"
     while !shell.isEmpty {
       let chunk = shell.prefix(8192)

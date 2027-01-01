@@ -68,10 +68,11 @@ public enum HiDPIAction: Equatable, Sendable {
   case unsupported
 }
 
-/// The first display list after login can contain only the 1× modes.
-/// Stop polling after five observations or any manual display choice.
+/// WindowServer publishes the main screen and its modes separately.
+/// A manual display choice ends both waits immediately.
 public struct StartupMode {
   private var remaining = 5
+  private var routeRetries = 4
   public init() {}
 
   public enum Action: Equatable {
@@ -90,6 +91,14 @@ public struct StartupMode {
   /// operation defers detection without consuming a login attempt.
   public func canDetect(hasPending: Bool, panelOpen: Bool, busy: Bool) -> Bool {
     !panelOpen && !busy && needsDetection(hasPending: hasPending)
+  }
+
+  /// The built-in panel can briefly be main even after login. Stop scheduling
+  /// retries when it stays main, but keep the first real connection eligible.
+  public mutating func retryWhileAwaitingTarget() -> Bool {
+    guard !isFinished, routeRetries > 0 else { return false }
+    routeRetries -= 1
+    return true
   }
 
   /// A recognized display with no readable catalog uses the same retry
@@ -151,6 +160,14 @@ public enum AirProfile {
     best(in: modes, size: size, current: current, preferHiDPI: true)
   }
 
+  /// Login and reconnect need a single exact-density candidate. A missing
+  /// saved rate must stay unavailable, including an explicit automatic rate.
+  static func matchingMode(in modes: [AirMode], size: DesktopSize, hiDPI: Bool,
+                           milliHz: Int? = nil, current: AirMode) -> AirMode? {
+    best(in: modes, size: size, current: current, preferHiDPI: hiDPI,
+         allowDensityFallback: false, milliHz: milliHz)
+  }
+
   public static func hiDPIAction(in modes: [AirMode], size: DesktopSize, current: AirMode) -> HiDPIAction {
     if let mode = quickMode(in: modes, size: size, current: current), mode.hiDPI {
       return .available(mode)
@@ -160,11 +177,14 @@ public enum AirProfile {
 
   // Pick a single winner without constructing or sorting a refresh menu.
   private static func best(in modes: [AirMode], size: DesktopSize, current: AirMode,
-                           preferHiDPI: Bool) -> AirMode? {
+                           preferHiDPI: Bool, allowDensityFallback: Bool = true,
+                           milliHz: Int? = nil) -> AirMode? {
     var winner: AirMode?
     for mode in modes where mode.size == size {
+      if let milliHz, mode.milliHz != milliHz { continue }
       let high = mode.hiDPI
-      guard high || mode.pixels == size else { continue }
+      guard high || mode.pixels == size, allowDensityFallback || high == preferHiDPI else { continue }
+      if high == preferHiDPI && mode == current { return mode }
       if let prior = winner {
         if high != prior.hiDPI {
           guard high == preferHiDPI else { continue }

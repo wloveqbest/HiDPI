@@ -281,6 +281,52 @@ final class Catalog: XCTestCase {
       XCTAssertTrue(m.session === m.original)
     }
   }
+  func testStagingCannotReplaceTargetWithRenumberedMode() throws {
+    for session in [false, true] {
+      MockScreen.s = MockScreen()
+      let c = catalog, target = c.modes[1]
+      m.onStage = { screen in
+        screen.expanded.removeAll { $0.ioDisplayModeID == target.modeID }
+        screen.expanded.append(CGDisplayMode(82, 2048, 1152, 2, 75))
+      }
+      XCTAssertThrowsError(try c.switchTo(target, keepForSession: session, expecting: c.current))
+      XCTAssertEqual(m.logs, ["begin", "stage 2 2", "cancel"])
+      XCTAssertTrue(m.current === m.original && m.session === m.original)
+    }
+  }
+  func testConfirmationCancelsIfOriginalDisappearsDuringStaging() throws {
+    let c = catalog, target = c.modes[1]
+    try c.switchTo(target, keepForSession: false, expecting: c.current)
+    let preview = catalog
+    m.onStage = { screen in
+      screen.expanded.removeAll { $0 === screen.original }
+      screen.ordinary = [CGDisplayMode(88, 2560, 1440, 1, 75)]
+    }
+    XCTAssertThrowsError(try preview.switchTo(target, keepForSession: true, expecting: target,
+                                               requiring: c.current))
+    XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 0", "begin", "stage 2 2", "cancel"])
+    m.terminate()
+    XCTAssertEqual(DisplayCatalog.read(2), c.current)
+  }
+  func testLoginAcceptsOnlyEquivalentCurrentRenderingAfterStaging() throws {
+    for hz in [60.0, 75.0] {
+      MockScreen.s = MockScreen()
+      let c = catalog, target = c.modes[1]
+      m.onStage = { screen in
+        screen.expanded.removeAll { $0 === screen.original }
+        screen.ordinary = [CGDisplayMode(88, 2560, 1440, 1, hz)]
+      }
+      if hz == 75 {
+        try c.switchTo(target, keepForSession: true, expecting: c.current)
+        XCTAssertEqual(m.logs, ["begin", "stage 2 2", "finish 1"])
+        XCTAssertEqual(DisplayCatalog.read(2), target)
+      } else {
+        XCTAssertThrowsError(try c.switchTo(target, keepForSession: true, expecting: c.current))
+        XCTAssertEqual(m.logs, ["begin", "stage 2 2", "cancel"])
+        XCTAssertTrue(m.session === m.original)
+      }
+    }
+  }
   func testPreviewThenProcessExit() throws {
     let c = catalog
     let target = c.modes[1]

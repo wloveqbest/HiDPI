@@ -1,32 +1,30 @@
 import AppKit
 
-/// Read-only accessory for the helper's native confirmation alert. The
-/// existing monotonic deadline, not the animation, controls restoration.
-@MainActor final class PreviewCountdown: NSView {
+/// Native confirmation UI shared by temporary previews and default settings.
+/// The helper owns the monotonic deadline and the independent watchdog.
+@MainActor struct PreviewConfirmation {
   static let seconds = 15
+  let alert = NSAlert()
   private let label = NSTextField(labelWithString: "")
-  private let progress = NSProgressIndicator()
 
-  init() {
-    super.init(frame: NSRect(x: 0, y: 0, width: 232, height: 38))
-    label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+  init(initial: String, target: String, forStartup: Bool) {
+    alert.alertStyle = .informational
+    alert.messageText = "保留新的显示设置吗？"
+    alert.informativeText = "预览　\(target)\n原来　\(initial)"
+    if forStartup { alert.informativeText += "\n确认后将应用并保存默认设置。" }
+    alert.addButton(withTitle: "恢复原样").keyEquivalent = "\r"
+    alert.addButton(withTitle: forStartup ? "确认并继续" : "保留至注销").keyEquivalent = ""
+    label.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+    label.textColor = .secondaryLabelColor
     label.alignment = .center
-    label.frame = NSRect(x: 0, y: 16, width: bounds.width, height: 20)
-    progress.frame = NSRect(x: 0, y: 3, width: bounds.width, height: 10)
-    progress.style = .bar
-    progress.controlSize = .small
-    progress.isIndeterminate = false
-    progress.maxValue = Double(Self.seconds)
-    progress.setAccessibilityLabel("自动恢复前的剩余时间")
-    addSubview(label)
-    addSubview(progress)
     update(Self.seconds)
+    label.frame = NSRect(x: 0, y: 0, width: 232, height: ceil(label.intrinsicContentSize.height))
+    alert.accessoryView = label
+    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
   }
-  required init?(coder: NSCoder) { fatalError() }
 
   func update(_ remaining: Int) {
     label.stringValue = "\(remaining) 秒后自动恢复"
-    progress.doubleValue = Double(remaining)
-    progress.setAccessibilityValueDescription("剩余 \(remaining) 秒")
+    label.setAccessibilityLabel(label.stringValue)
   }
 }

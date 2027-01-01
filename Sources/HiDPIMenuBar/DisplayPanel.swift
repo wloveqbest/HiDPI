@@ -31,12 +31,17 @@ private final class PickerButton: NSButton {
   private var hovered = false
   override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
   override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+  override func viewDidHide() {
+    super.viewDidHide()
+    hovered = false
+    needsDisplay = true
+  }
   override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 2, dy: 1) }
   override func drawFocusRingMask() {
     NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
   }
   override func draw(_ dirtyRect: NSRect) {
-    if hovered || isHighlighted {
+    if isEnabled && (hovered || isHighlighted) {
       NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.11 : 0.055).setFill()
       let radius: CGFloat = picker == .more ? 11 : 7
       NSBezierPath(roundedRect: bounds.insetBy(dx: picker == .more ? 3 : 2, dy: picker == .more ? 3 : 1),
@@ -49,8 +54,10 @@ private final class PickerButton: NSButton {
   private(set) var model: PanelModel
   private(set) var editor: StartupEditor?
   private var editControls: [NSButton] = []
-  private var trackingMenu = false
+  private weak var trackingMenu: NSMenu?
+  private var menuRevision: UInt = 0
   private var selection: PanelAction?
+  private weak var previousFocus: NSControl?
   private var saving = false
   private var switches: [NSSwitch] { subviews.compactMap { $0 as? NSSwitch } }
   private let perform: (PanelAction) -> Void
@@ -188,7 +195,13 @@ private final class PickerButton: NSButton {
   }
 
   override func viewWillMove(toWindow newWindow: NSWindow?) {
-    if newWindow == nil { layer?.removeAnimation(forKey: kCATransition) }
+    if newWindow == nil {
+      menuRevision &+= 1
+      selection = nil
+      trackingMenu?.cancelTrackingWithoutAnimation()
+      previousFocus = nil
+      layer?.removeAnimation(forKey: kCATransition)
+    }
     super.viewWillMove(toWindow: newWindow)
   }
 
@@ -198,6 +211,11 @@ private final class PickerButton: NSButton {
     guard editor == nil, !saving, let d = model.display else { return }
     guard d.identity.supportsStartup, let catalog = d.freshCatalog(),
           ColorProfileCatalog.current(displayID: d.identity.id) == d.profile else { perform(.refresh); return }
+    // Keep keyboard navigation inside the visible page without taking focus
+    // from the window when the user opened the editor with the mouse.
+    if let focus = window?.firstResponder as? NSControl, focus.superview === self {
+      previousFocus = focus
+    }
     editor = StartupEditor(catalog: catalog, profile: d.profile, saved: d.saved ?? .standard, login: model.login)
     for control in switches where control.tag != 0 { control.isHidden = true }
     let controls: [(String, NSRect, Selector)] = [
@@ -236,13 +254,19 @@ private final class PickerButton: NSButton {
       addSubview(button)
     }
     refreshControls()
+    window?.recalculateKeyViewLoop()
+    if let previousFocus, previousFocus.isHidden || !previousFocus.isEnabled,
+       let first = subviews.first(where: { ($0 as? PickerButton)?.picker == .resolution }),
+       first.acceptsFirstResponder {
+      window?.makeFirstResponder(first)
+    }
     transitionToEditor(true)
   }
 
   @objc private func useCurrent() { route(.draft(.current)) }
   @objc private func useStandard() { route(.draft(.standard)) }
   @objc private func cancelDraft() {
-    guard editor != nil, !saving else { return }
+    guard editor != nil, !saving, trackingMenu == nil else { return }
     finishEditing()
     perform(.endEditing)
   }
@@ -251,16 +275,30 @@ private final class PickerButton: NSButton {
   }
   // Respond only while this popover has focus. Never register a global shortcut.
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
-    if event.type == .keyDown, event.charactersIgnoringModifiers == ",",
-       event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+    guard event.type == .keyDown, trackingMenu == nil else { return false }
+    let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.charactersIgnoringModifiers == ",", modifiers == .command,
        model.display?.current.isStandardScale == true, model.display?.identity.supportsStartup == true {
-      if !event.isARepeat, editor == nil, !trackingMenu { route(.editDefaults) }
+      if !event.isARepeat, editor == nil { route(.editDefaults) }
       return true
+    }
+    // Holding Return to pick a menu item must never save the draft as the
+    // menu closes. Consume Escape while saving so the popover stays in place.
+    if editor != nil, modifiers.isEmpty {
+      switch event.charactersIgnoringModifiers {
+      case "\r", "\u{3}":
+        if !event.isARepeat { saveDraft() }
+        return true
+      case "\u{1b}":
+        if !event.isARepeat { cancelDraft() }
+        return true
+      default: break
+      }
     }
     return super.performKeyEquivalent(with: event)
   }
   @objc private func saveDraft() {
-    guard slide == nil, !saving, let editor, editor.canSave else { return }
+    guard slide == nil, trackingMenu == nil, !saving, let editor, editor.canSave else { return }
     perform(.saveDefaults(editor.draft))
   }
 
@@ -289,14 +327,25 @@ private final class PickerButton: NSButton {
       }
     }
     setSaving(false)
-    if leavingEditor { transitionToEditor(false) }
+    if leavingEditor {
+      window?.recalculateKeyViewLoop()
+      if let previousFocus, previousFocus.isEnabled, previousFocus.acceptsFirstResponder {
+        window?.makeFirstResponder(previousFocus)
+      }
+      previousFocus = nil
+      transitionToEditor(false)
+    }
   }
 
   private func updateDensity(_ control: NSSwitch, current: AirMode) {
     control.isEnabled = !saving && current.isStandardScale && (editor?.densityEnabled ?? true)
-    if let draft = editor?.draft {
+    if let editor {
+      let draft = editor.draft
       control.state = draft.hiDPI ? .on : .off
-      control.toolTip = "渲染 \(draft.hiDPI ? draft.size.doubled : draft.size)"
+      if saving { control.toolTip = "正在保存…" }
+      else if !editor.densityEnabled {
+        control.toolTip = draft.hiDPI ? "此尺寸不支持 1×" : "此尺寸不支持 HiDPI"
+      } else { control.toolTip = "渲染 \(draft.hiDPI ? draft.size.doubled : draft.size)" }
     } else {
       control.state = current.hiDPI ? .on : .off
       control.toolTip = current.isStandardScale ? "当前渲染 \(current.pixels)"
@@ -306,6 +355,9 @@ private final class PickerButton: NSButton {
   }
 
   private func refreshControls() {
+    // A menu is a snapshot. A late selection from an older draft must not
+    // edit a new draft, including when both happen to have the same values.
+    menuRevision &+= 1
     updateAccessibility()
     guard let d = model.display else { return }
     let size = editor?.draft.size ?? d.current.size
@@ -314,8 +366,8 @@ private final class PickerButton: NSButton {
     }
     if let editor, let save = editControls.first(where: { $0.action == #selector(saveDraft) }) {
       save.isEnabled = editor.canSave && !saving
-      save.toolTip = editor.canSave ? "保存并应用" : editor.hint
-      save.setAccessibilityHelp(editor.hint)
+      save.toolTip = saving ? "正在保存…" : (editor.canSave ? "保存并应用" : editor.hint)
+      save.setAccessibilityHelp(saving ? "正在保存…" : editor.hint)
     }
     for case let b as PickerButton in subviews {
       let label: String
@@ -325,15 +377,16 @@ private final class PickerButton: NSButton {
       case .rate: label = "刷新率，\(editor?.rateText ?? d.current.rateText)"
       case .profile: label = "颜色描述文件，\(editor?.profileName ?? d.profileName)"
       }
-      b.toolTip = label
+      b.toolTip = saving ? "正在保存…" : label
       b.setAccessibilityLabel(label)
+      b.setAccessibilityHelp(saving ? "正在保存…" : nil)
     }
     needsDisplay = true
   }
 
   private func route(_ action: PanelAction) {
     guard !saving, slide == nil else { return }
-    if trackingMenu { selection = action; return }
+    if trackingMenu != nil { selection = action; return }
     switch action {
     case .editDefaults: beginEditingDefaults()
     case .draft(let change):
@@ -369,6 +422,7 @@ private final class PickerButton: NSButton {
   }
 
   func makeMenu(_ picker: Picker) -> NSMenu {
+    let revision = menuRevision
     let menu = NSMenu()
     menu.autoenablesItems = false
     for option in editor?.choices(picker) ?? model.choices(picker) {
@@ -404,10 +458,14 @@ private final class PickerButton: NSButton {
         item.keyEquivalentModifierMask = .command
       }
       item.toolTip = option.tip
+      if let tip = option.tip { item.setAccessibilityHelp(tip) }
       item.state = option.checked ? .on : .off
       if let action = option.action {
         item.target = item
-        item.callback = { [weak self] in self?.route(action) }
+        item.callback = { [weak self] in
+          guard let self, self.menuRevision == revision else { return }
+          self.route(action)
+        }
       } else { item.isEnabled = false }
       menu.addItem(item)
     }
@@ -415,21 +473,22 @@ private final class PickerButton: NSButton {
   }
 
   @objc private func pick(_ sender: PickerButton) {
-    guard !saving, slide == nil, !trackingMenu, !sender.isHidden else { return }
+    guard !saving, slide == nil, trackingMenu == nil, sender.isEnabled, !sender.isHidden else { return }
+    let revision = menuRevision
     let menu = makeMenu(sender.picker)
     // The more button is only 28 pt wide. Anchor its menu to the panel,
     // so the trailing edges line up and the menu opens below the header.
     let x = max(Layout.inset, sender.frame.maxX - menu.size.width)
-    let checked = menu.items.first(where: { $0.state == .on })
-    trackingMenu = true
+    let checked = sender.picker == .more ? nil : menu.items.first(where: { $0.state == .on })
+    trackingMenu = menu
     selection = nil
     // Pop-up choices open on the current value. The more menu drops down.
     let anchor = NSPoint(x: x, y: checked == nil ? sender.frame.maxY : sender.frame.minY)
     menu.popUp(positioning: checked, at: anchor, in: self)
-    trackingMenu = false
+    trackingMenu = nil
     let action = selection
     selection = nil
-    if let action, window?.isVisible == true { route(action) }
+    if let action, revision == menuRevision, window?.isVisible == true { route(action) }
   }
 
   // Draw the rows in one pass and let AppKit handle the interactive controls.
@@ -438,6 +497,8 @@ private final class PickerButton: NSButton {
     let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     let primary: NSColor = dark ? .white : .black
     let secondary: NSColor = contrast ? .labelColor : primary.withAlphaComponent(dark ? 0.75 : 0.65)
+    let rowText: NSColor = saving ? .disabledControlTextColor : primary
+    let rowDetail: NSColor = saving ? .disabledControlTextColor : secondary
     let accent = NSColor.controlAccentColor
     let pixel = 1 / (window?.backingScaleFactor ?? 2)
     let divider = primary.withAlphaComponent(contrast ? 0.40 : (dark ? 0.14 : 0.10))
@@ -519,16 +580,16 @@ private final class PickerButton: NSButton {
                   ("颜色描述文件", editor?.profileName ?? d.profileName, "paintpalette")]
       for (index, row) in rows.enumerated() {
         let y = Layout.picker(index).midY
-        icon(row.2, Layout.symbol, y, size: 12, color: secondary)
-        line(row.0, Layout.text, y, 78, color: primary)
-        line(row.1, 118, y, 96, weight: .medium, color: primary, align: .right)
-        icon("chevron.up.chevron.down", 225, y, size: 8.5, color: secondary, weight: .semibold)
+        icon(row.2, Layout.symbol, y, size: 12, color: rowDetail)
+        line(row.0, Layout.text, y, 78, color: rowText)
+        line(row.1, 118, y, 96, weight: .medium, color: rowText, align: .right)
+        icon("chevron.up.chevron.down", 225, y, size: 8.5, color: rowDetail, weight: .semibold)
       }
       let pixels = editor.map { $0.draft.hiDPI ? $0.draft.size.doubled.description : "1×" }
       let current = d.current.hiDPI ? d.current.pixels.description : d.current.scaleLabel
       let frame = renderSizeFrame
       line(pixels ?? current, frame.minX, frame.midY, frame.width,
-           size: 11, color: secondary, align: .right)
+           size: 11, color: rowDetail, align: .right)
     }
     if let editor {
       line(saving ? "正在保存…" : editor.hint, Layout.inset, 158, Layout.width - 2 * Layout.inset,
@@ -541,8 +602,8 @@ private final class PickerButton: NSButton {
       group(Layout.group(model.display == nil ? Layout.header : Layout.bottom, rows: 2), rows: 2)
     }
     for (index, item) in toggles.enumerated() where editor == nil || index == 0 {
-      icon(item.symbol, Layout.symbol, switchY(index), size: 12, color: secondary)
-      line(item.name, Layout.text, switchY(index), index == 0 ? 83 : 150, color: primary)
+      icon(item.symbol, Layout.symbol, switchY(index), size: 12, color: rowDetail)
+      line(item.name, Layout.text, switchY(index), index == 0 ? 83 : 150, color: rowText)
     }
   }
 }

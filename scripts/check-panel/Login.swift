@@ -23,8 +23,7 @@ import Foundation
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(suite, isDirectory: true)
     try files.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: root) }
-    guard let prefs = UserDefaults(suiteName: suite) else { throw Failure(reason: "无法创建独立偏好域。") }
-    defer { prefs.removePersistentDomain(forName: suite) }
+    let prefs = TestDefaults()
 
     let home = root.appendingPathComponent("Home", isDirectory: true)
     let system = root.appendingPathComponent("Applications", isDirectory: true)
@@ -89,6 +88,20 @@ import Foundation
     try writeItem(["/usr/bin/open", "-g", app.path], extra: ["Program": other.path])
     try checkProtected()
 
+    // The contents can look correct while the job is unsafe for launchd.
+    try data.write(to: agent)
+    for mode in [0o600, 0o644, 0o664, 0o666] {
+      try files.setAttributes([.posixPermissions: mode], ofItemAtPath: agent.path)
+      if mode & 0o022 == 0 { try require(item.isEnabled(), "拒绝了正常的自启项。") }
+      else { try checkProtected() }
+    }
+    try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: agent.path)
+    // Valid XML padded with whitespace isolates the file-size policy.
+    for invalid in [Data(), data + Data(repeating: 32, count: 65536)] {
+      try invalid.write(to: agent)
+      try checkProtected()
+    }
+
     // A same-named version 1 installation is never ours to take over.
     let legacyContents = legacy.appendingPathComponent("Contents", isDirectory: true)
     try files.createDirectory(at: legacyContents, withIntermediateDirectories: true)
@@ -113,6 +126,6 @@ import Foundation
     try files.createSymbolicLink(at: agent, withDestinationURL: target)
     try checkProtected()
     try require(try files.destinationOfSymbolicLink(atPath: agent.path) == target.path, "符号链接被替换。")
-    print("Login OK · isolated install, disable, external removal, re-enable, migration, conflicts, symlink")
+    print("Login OK · isolated install, disable, external removal, re-enable, migration, permissions, size, conflicts, symlink")
   }
 }
