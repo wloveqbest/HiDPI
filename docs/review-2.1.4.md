@@ -5,9 +5,9 @@
 ## 菜单与显示操作
 
 <p>
-  <img src="light.png" width="248" alt="外接主屏面板">
+  <img src="history/2.1.x/light.png" width="248" alt="外接主屏面板">
   &nbsp;
-  <img src="defaults-dark.png" width="248" alt="默认设置页">
+  <img src="history/2.1.x/defaults-dark.png" width="248" alt="默认设置页">
 </p>
 
 主面板和默认设置均为 248×208 pt，等待外屏时为 248×98 pt。已安装应用导出的浅色和深色图片与项目中的四张面板图片一致。离线及读取真实外屏各完成 50 轮面板创建与释放，检查了菜单、焦点、保存、取消、页面过渡、[自定义尺寸](review-2.1.3.md)和[文字倒计时](review-2.1.2.md)。

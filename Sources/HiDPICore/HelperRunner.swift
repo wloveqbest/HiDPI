@@ -9,8 +9,7 @@ import Glibc
 public enum HelperRunner {
   private static let requestLimit = 4096
 
-  /// Keep the installed app and the SwiftPM build as separate sibling pairs.
-  /// The unbundled development build may preview but never cycle a connection.
+  /// 面板和助手必须来自同一目录且名称配对。SwiftPM 开发版仅允许预览，禁止发起重连。
   public static func acceptsHost(_ menu: URL, bundleID: String?, helper: URL, preview: Bool) -> Bool {
     let host = menu.resolvingSymlinksInPath()
     let tool = helper.resolvingSymlinksInPath()
@@ -24,7 +23,7 @@ public enum HelperRunner {
     }
   }
 
-  /// Stop after the first excess byte. The caller arms an alarm before reading.
+  /// 调用方先设置超时。读到超出上限的第一个字节就停止接收。
   public static func readRequest<T: Decodable>(_ type: T.Type,
                                                 from source: FileHandle = .standardInput) throws -> T {
     var data = Data()
@@ -34,24 +33,23 @@ public enum HelperRunner {
     }
     do { return try JSONDecoder().decode(type, from: data) }
     catch is DecodingError {
-      // A running menu from a previous install can lack display identity fields.
+      // 升级后仍在运行的旧版面板可能没有发送显示器身份字段。
       throw DisplayFailure("显示请求格式无效。若刚升级，请退出并重新打开 HiDPI。")
     }
   }
 
   public struct Result: Sendable {
-    /// A signal number (notably SIGINT) must never be interpreted as an exit code.
+    /// 仅正常退出时提供退出码，避免把 SIGINT 等信号编号误作退出码。
     public let exitCode: Int32?
     public let diagnostic: String
     public let timedOut: Bool
   }
 
-  /// Runs a single bundled helper. Task cancellation must not interrupt a display
-  /// reconnect. Set the deadline beyond the helper's own recovery alarm.
+  /// 取消等待任务不能中断屏幕重连。调用方提供的时限必须覆盖助手自身的恢复时限。
   public static func run(executable: URL, arguments: [String], input: Data? = nil,
                          timeout: TimeInterval) async throws -> Result {
     guard timeout.isFinite, timeout > 0 else { throw DisplayFailure("辅助进程超时时间无效。") }
-    // Both display protocols are small enough to preload the pipe.
+    // 请求会在启动子进程前写入管道，必须限制长度以免写满后阻塞。
     guard (input?.count ?? 0) <= requestLimit else { throw DisplayFailure("显示请求过长。") }
     let monitor = Monitor()
     return try await withCheckedThrowingContinuation { completion in
@@ -61,7 +59,7 @@ public enum HelperRunner {
     }
   }
 
-  /// Launch, timeout, pipe reads and completion are serialized on this queue.
+  /// 启动、超时、管道读取与完成回调均在同一串行队列执行。
   private final class Monitor: @unchecked Sendable {
     let queue = DispatchQueue(label: "HiDPI.helper")
     private let process = Process()
@@ -95,8 +93,8 @@ public enum HelperRunner {
           throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
 
-        // This handler owns the monitor until finish(), including for a child
-        // that exits before run() returns. Neither dispatch source retains it.
+        // 退出回调持有监视器直至 finish，覆盖子进程在 run 返回前就已退出的情形。
+        // 读事件和计时器只保留弱引用。
         process.terminationHandler = { [self] _ in queue.async { self.finish() } }
         try process.run()
 
@@ -126,8 +124,7 @@ public enum HelperRunner {
       guard let reader, !reader.isCancelled else { return }
       let fd = errors.fileHandleForReading.fileDescriptor
       var buffer = [UInt8](repeating: 0, count: 8192)
-      // Bound each turn so continuous writes cannot starve the watchdog. Keep
-      // draining after the diagnostic is full or the child can block on write.
+      // 每轮限制读取次数，让超时检查有机会执行。诊断信息已满时继续排空管道，避免阻塞子进程。
       for _ in 0..<8 {
         let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress!, $0.count) }
         if n < 0 && errno == EINTR { continue }
@@ -143,8 +140,7 @@ public enum HelperRunner {
       self.completion = nil
       process.terminationHandler = nil
       timer?.cancel()
-      // A fast exit can precede the first read callback. Never wait for EOF
-      // from a descriptor that might also have been inherited by a grandchild.
+      // 子进程可能先于首次读取回调退出。补读已到达的数据，避免等待仍由后代进程持有的管道关闭。
       drain()
       reader?.cancel()
       let message = String(decoding: diagnostic, as: UTF8.self)

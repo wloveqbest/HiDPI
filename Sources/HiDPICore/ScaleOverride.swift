@@ -1,7 +1,7 @@
 import Foundation
 
-/// Only modifies the model-specific scale-resolutions file. The caller chooses
-/// the external display. No global preference, mode change or reconnect here.
+/// 按厂商和型号管理显示配置及备份，同型号显示器共用一份配置。
+/// 切换档位和重连由调用方单独发起。
 public struct ScaleOverride {
   public typealias Size = (width: Int, height: Int)
 
@@ -12,8 +12,7 @@ public struct ScaleOverride {
     fileprivate let snapshot: Snapshot
   }
 
-  /// An in-memory receipt for a single added mode. It cannot be decoded from
-  /// untrusted input or used to request an arbitrary privileged file write.
+  /// 单次新增档位的撤销凭据仅保存在内存中，外部数据无法构造写入请求。
   public struct Receipt {
     fileprivate let path: String
     fileprivate let undo: Transaction
@@ -58,8 +57,7 @@ public struct ScaleOverride {
     return step.receipt
   }
 
-  /// Undo only this insertion. Unlike restore(), this preserves earlier modes
-  /// and restores the exact previous backup, including an absent backup.
+  /// 仅撤销本次新增，保留之前的档位和备份。若之前没有备份，则一并撤销新建的备份。
   public func rollback(_ receipt: Receipt) throws {
     try authorize(try rollbackTransaction(receipt, snapshot: readSnapshot()))
   }
@@ -73,19 +71,19 @@ public struct ScaleOverride {
     init(_ text: String) { errorDescription = text }
     static let conflict = Failure("配置或备份已变化。为避免覆盖其他设置，请先核对文件。")
     static let unsafeFile = Failure("配置路径中存在链接、异常文件或不安全的权限，已停止操作。")
-    static let invalid = Failure("已有配置不是可安全合并的显示器 plist，已保留原文件。")
-    static let large = Failure("显示器配置过大，已停止操作。单个配置文件上限为 16 KB。")
+    static let invalid = Failure("无法识别显示配置的格式。原文件已保留。")
+    static let large = Failure("配置或备份数据超出大小限制，已停止操作。单份显示配置上限为 16 KB。")
   }
 
-  // MARK: - Data-only planning and recovery
+  // MARK: - 配置合并与恢复计划
 
   struct Snapshot: Equatable {
     let target: Data?
     let backup: Data?
   }
 
-  /// Write this record *before* replacing the target. An interrupted transaction
-  /// may leave either exact version on disk. A completed one permits only 'after'.
+  /// 替换配置前先写入待完成记录。中断时允许文件与变更前或变更后的内容一致，
+  /// 操作完成后只接受变更后的版本。
   private struct Record: Codable {
     let path: String
     let created: Bool
@@ -93,8 +91,7 @@ public struct ScaleOverride {
     let before: Data?
     let after: Data?
     let pending: Bool
-    // Distinguish identical installs separated by a restore or another edit.
-    // Optional for compatibility with older backup records.
+    // 区分内容相同的两次安装，防止旧凭据撤销后一次安装。旧备份可能没有这个标识。
     var installationID: UUID?
 
     func encoded() throws -> Data {
@@ -112,26 +109,22 @@ public struct ScaleOverride {
           record.pending || (record.before == nil && record.after != nil && record.after != record.original),
           snapshot.target == record.after || (record.pending && snapshot.target == record.before)
     else { throw Failure.conflict }
-    // A decodable backup may still contain an unrelated original, or claim
-    // that a file with third-party settings was created by us. Check both
-    // sides of an interrupted operation, including an interrupted restore.
+    // 可解码的备份仍可能与原配置无关。写入或恢复中断时，前后两个版本都要核对。
     try Self.validateMerge(record.after, preserving: record.original)
     if record.pending { try Self.validateMerge(record.before, preserving: record.original) }
     return record.original
   }
 
-  /// All versions append 8-byte entries, retain the existing prefix and
-  /// only set DisplayResolutionEnabled when it was previously absent.
+  /// 保留原有条目，新增条目均为 8 字节。仅在缺少 DisplayResolutionEnabled 时补上此键。
   private static func validateMerge(_ data: Data?, preserving original: Data?) throws {
     var expected = try original.map(dictionary) ?? [:]
-    if data == original { return } // A restore or its unmodified starting point.
+    if data == original { return } // 已恢复或尚未修改。
     guard let data else { throw Failure.conflict }
     let actual = try dictionary(data)
     let prefix = expected["scale-resolutions"] as? [Data] ?? []
     guard let entries = actual["scale-resolutions"] as? [Data],
           entries.count > prefix.count, entries.starts(with: prefix) else { throw Failure.conflict }
-    // Existing third-party entries can have other formats. Only the suffix
-    // attributed to this app must be a sequence of new, doubled dimensions.
+    // 第三方条目可能使用其他格式。仅核对本应用追加的 2× 尺寸是否有效且无重复。
     var seen = Set(prefix)
     for entry in entries.dropFirst(prefix.count) {
       guard entry.count == 8, seen.insert(entry).inserted else { throw Failure.conflict }
@@ -202,7 +195,7 @@ public struct ScaleOverride {
     let pending = try Record(path: path, created: initial == nil, original: initial,
                              before: change.after.target, after: snapshot.target, pending: true).encoded()
     let undo = Transaction(before: change.after, pending: pending, after: snapshot)
-    // Reject an oversized rollback payload before asking for installation.
+    // 安装前先确认撤销操作也能在大小限制内提交。
     _ = try command(for: undo)
     return (change, Receipt(path: path, undo: undo))
   }
@@ -212,7 +205,7 @@ public struct ScaleOverride {
     return receipt.undo
   }
 
-  /// A nil replacement is a restore request, never an unconditional delete.
+  /// replacement 为 nil 时按备份恢复。仅当原配置不存在时才删除目标文件。
   func transaction(snapshot: Snapshot, installing replacement: Data?,
                    installationID: UUID? = nil) throws -> Transaction {
     let initial = try original(in: snapshot)
@@ -227,7 +220,7 @@ public struct ScaleOverride {
     return Transaction(before: snapshot, pending: pending, after: Snapshot(target: target, backup: final))
   }
 
-  // MARK: - Unprivileged filesystem checks
+  // MARK: - 授权前的文件检查
 
   private func readSnapshot() throws -> Snapshot {
     let manager = FileManager.default
@@ -253,13 +246,32 @@ public struct ScaleOverride {
                         backup: read(backupPath, limit: Self.maxBytes * 3 + 1024))
   }
 
-  // MARK: - Privileged commit
+  // MARK: - 授权写入
 
-  /// No shell command, path or filename from a caller. Plist bytes are transported
-  /// only as base64. Recheck both files *after* authentication, under a model lock.
+  /// 对固定目录加独占锁。脚本持有文件描述符 9，最后一个引用关闭时系统会释放锁。
+  /// 不替换锁定的目录，确保其他写入者始终锁定同一对象。
+  static func withExclusiveLock(_ script: String, directory: String) -> String {
+    precondition(directory.hasPrefix("/") && directory.utf8.allSatisfy {
+      (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) ||
+        [45, 46, 47, 95].contains($0)
+    })
+    #if os(Linux)
+    let lock = "/usr/bin/flock -n 9"
+    #else
+    let lock = "/usr/bin/lockf -st 0 9"
+    #endif
+    return """
+    [ -d '\(directory)' ] && [ ! -L '\(directory)' ] || exit 71
+    exec 9<'\(directory)'
+    \(lock) || exit 72
+    """ + "\n" + script
+  }
+
+  /// 路径由型号生成，配置数据以 Base64 传递。所有型号共用备份目录上的独占锁，
+  /// 授权并获得锁后再次核对目标文件和备份。
   func command(for change: Transaction) throws -> String {
     func b64(_ data: Data?) -> String { data?.base64EncodedString() ?? "" }
-    let script = """
+    let prepare = """
     set -eu
     PATH=/usr/bin:/bin:/usr/sbin:/sbin
     export PATH
@@ -273,14 +285,13 @@ public struct ScaleOverride {
         *) exit 71 ;;
       esac
     done
+    """
+    let commit = """
     target='\(path)'
     record='\(backupPath)'
-    lock="$record.lock"
-    /bin/mkdir -m 700 "$lock" || exit 72
     tmp=''
     cleanup() {
       if [ -n "$tmp" ]; then /bin/rm -f "$tmp"; fi
-      /bin/rmdir "$lock"
     }
     trap cleanup EXIT
     trap 'exit 74' HUP INT TERM
@@ -319,12 +330,12 @@ public struct ScaleOverride {
     check "$record" "$pending"
     replace "$record" '\(b64(change.after.backup))'
     """
+    let script = prepare + "\n" + Self.withExclusiveLock(commit, directory: Self.backups)
     guard script.utf8.count < 220_000 else { throw Failure.large }
     return script
   }
 
-  // Keep individual AppleScript string literals short, even when the user
-  // already has a large set of custom modes or color calibration metadata.
+  // 将较长的命令分段，避免超出 AppleScript 单个字符串字面量的长度限制。
   func authorizationSource(for change: Transaction) throws -> String {
     Self.authorizationSource(shell: try command(for: change))
   }
@@ -345,7 +356,7 @@ public struct ScaleOverride {
 
   private func authorize(_ change: Transaction) throws {
     #if os(macOS)
-    guard Thread.isMainThread else { throw Failure("请在主线程请求系统授权。") }
+    guard Thread.isMainThread else { throw Failure("暂时无法显示授权窗口。请重新打开 HiDPI 后再试。") }
     guard let script = NSAppleScript(source: try authorizationSource(for: change)) else {
       throw Failure("无法创建系统授权请求。")
     }
@@ -356,7 +367,7 @@ public struct ScaleOverride {
       switch code {
       case -128: throw Failure("已取消授权。")
       case 71: throw Failure.unsafeFile
-      case 72: throw Failure("此型号的配置正在写入，或上次操作异常退出。请检查 \(backupPath).lock")
+      case 72: throw Failure("暂时无法锁定显示配置。请等当前操作结束后重试。")
       case 73: throw Failure.conflict
       default: throw Failure("系统未能完成操作（\(code)）。请重新检查配置与备份。")
       }

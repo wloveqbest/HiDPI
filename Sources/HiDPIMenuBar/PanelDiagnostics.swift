@@ -26,28 +26,42 @@ extension AppDelegate {
     var actions = 0
     let panel = DisplayPanel(model: model) { _ in actions += 1 }
     let frame = panel.frame
-    let menu = panel.makeMenu(.more)
-    if !menu.items.isEmpty { menu.performActionForItem(at: 0) }
-    guard actions == 0, menu.items.first?.title == "默认设置", panel.frame == frame,
+    panel.showMore()
+    if let row = panel.morePage?.item(withTitle: "默认设置") {
+      _ = row.sendAction(row.action, to: row.target)
+    }
+    guard actions == 0, panel.morePage == nil, panel.frame == frame,
           panel.editor?.draft == saved else { throw DisplayFailure("原位编辑或默认值回显失败。") }
     try render(panel, appearance: NSAppearance(named: dark ? .darkAqua : .aqua)!, to: url)
     print("Inline editor OK ·", panel.bounds.size, saved.summary)
   }
 
-  /// The view only sees a recording closure. These checks cannot write
-  /// preferences, apply profiles, create modes or switch the real screen.
+  func renderMore(dark: Bool, to url: URL) throws {
+    let panel = DisplayPanel(model: snapshot()) { _ in }
+    panel.showMore()
+    guard let page = panel.morePage, panel.subviews.filter({ !$0.isHidden }) == [page] else {
+      throw DisplayFailure("更多选项与主面板未完全分离。")
+    }
+    try render(panel, appearance: NSAppearance(named: dark ? .darkAqua : .aqua)!, to: url)
+    print("More page OK ·", page.items.count, "items ·", panel.bounds.size)
+  }
+
+  /// 诊断只记录操作请求，不写入偏好、颜色和显示模式。
   func renderPanel(dark: Bool, to url: URL) throws {
     let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
     let model = snapshot()
     var actions: [PanelAction] = []
     let view = DisplayPanel(model: model) { actions.append($0) }
     try render(view, appearance: appearance, to: url)
-    let more = view.makeMenu(.more)
-    guard let index = more.items.firstIndex(where: { $0.attributedTitle?.string == "关于 HiDPI\tv\(hidpiVersion)" }),
-          more.items[index].toolTip == hidpiRelease else { throw DisplayFailure("关于菜单版本号不符。") }
-    more.performActionForItem(at: index)
-    guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于菜单操作未送达。") }
-    print("About menu OK ·", hidpiRelease)
+    view.showMore()
+    guard let row = view.morePage?.item(withTitle: "关于 HiDPI"),
+          row.option.detail == "v\(hidpiVersion)", row.toolTip == hidpiRelease else {
+      throw DisplayFailure("关于 HiDPI 的版本号不符。")
+    }
+    _ = row.sendAction(row.action, to: row.target)
+    view.cancelOperation(nil)
+    guard actions.count == 1, case .about = actions.first else { throw DisplayFailure("关于 HiDPI 操作未送达。") }
+    print("About action OK ·", hidpiRelease)
     guard let d = model.display, d.identity.supportsStartup, d.current.isStandardScale else { return }
     let resolutions = view.makeMenu(.resolution)
     for (i, size) in AirProfile.commonSizes.enumerated() {
@@ -71,6 +85,12 @@ extension AppDelegate {
       actions.removeAll()
       profiles.performActionForItem(at: i)
       let match = d.saved?.color == (option.path.map(StartupColor.file) ?? .system)
+      if option.path == nil, colors.update(to: nil) == .missingFactory {
+        guard profiles.items[i].title.contains("重新检测"), case .refresh = actions.first else {
+          throw DisplayFailure("系统默认颜色缺失时应只允许重新检测。")
+        }
+        continue
+      }
       guard profiles.items[i].title == option.name + (match ? "  默认" : ""), case .profile(let path) = actions.first,
             option.path == path else { throw DisplayFailure("颜色菜单操作不匹配。") }
     }

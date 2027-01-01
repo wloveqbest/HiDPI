@@ -5,9 +5,9 @@
 ## 界面与操作
 
 <p>
-  <img src="light.png" width="248" alt="外接主屏面板，常亮和自启均开启">
+  <img src="history/2.1.x/light.png" width="248" alt="外接主屏面板，常亮和自启均开启">
   &nbsp;
-  <img src="defaults-dark.png" width="248" alt="原位编辑默认设置的深色界面">
+  <img src="history/2.1.x/defaults-dark.png" width="248" alt="原位编辑默认设置的深色界面">
 </p>
 
 主面板和默认设置保持 248×208 pt，未连接外屏时为 248×98 pt。编辑时按 Esc 返回，普通回车或小键盘回车保存。按住回车时的重复按键不会触发保存。取消后再次进入，旧菜单的操作不能改动新草稿。切换页面时恢复键盘焦点，关闭面板时同时结束菜单跟踪。

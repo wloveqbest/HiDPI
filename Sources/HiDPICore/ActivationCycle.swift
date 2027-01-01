@@ -1,12 +1,10 @@
 import Foundation
 
-/// A one-shot cycle. After trying to disable, always make a bounded attempt to
-/// enable the same panel, even if the driver returned an error or the UI died.
+/// 每次重连只请求停用一次。只要已调用驱动，即使停用报错也会尝试重新启用原屏。
+/// 每次启用前都重新核对身份，发现换屏或重试后仍无法确认时立即停止。
 public enum ActivationCycle {
-  /// A mode can appear after installation but before either preflight. A
-  /// launch error or exit 3 means the driver was never called. Only in
-  /// those cases may a fresh read replace the failed launch. A nil return
-  /// still requires read-only stabilization, never a session restore.
+  /// 新档位可能在写入后自行出现。仅在启动失败或退出码为 3（尚未调用驱动）时重新查询。
+  /// 返回 nil 表示跳过重连，调用方仍需只读确认档位稳定，无权恢复原显示模式。
   @MainActor public static func startIfNeeded(
     available: () throws -> Bool,
     launch: () async throws -> HelperRunner.Result
@@ -23,22 +21,40 @@ public enum ActivationCycle {
     return result
   }
 
+  public enum Identity: Equatable { case original, changed, unavailable }
+
   public enum Outcome: Equatable {
-    case completed, rejected, panelChanged, failedToDisable(Int32), failedToEnable(Int32)
+    case completed, rejected, preflightExpired, panelChanged, identityUnavailable
+    case failedToDisable(Int32), failedToEnable(Int32)
+
+    public var attempted: Bool { self != .rejected && self != .preflightExpired }
   }
 
-  public static func run(ready: () -> Bool, safeToEnable: () -> Bool,
+  public static func run(preflightStart: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                         ready: () -> Bool, armRecovery: () -> Void = {},
+                         identity: () -> Identity,
                          configure: (Bool) -> Int32, wait: (TimeInterval) -> Void) -> Outcome {
     guard ready() else { return .rejected }
+    let elapsed = now() - preflightStart
+    guard (0...DisplayTiming.reconnectStartLimit).contains(elapsed) else { return .preflightExpired }
+    // 在请求停用前预留完整的恢复时间。
+    armRecovery()
     let disable = configure(false)
-    // HDShim reserves negative results for rejection before calling the
-    // driver. An enable in this case could change a newly selected display.
+    // HDShim 返回负值表示尚未调用驱动。此时请求启用可能误改刚切换的显示器。
     guard disable >= 0 else { return .rejected }
     if disable == 0 { wait(1.2) }
     var last: Int32 = -1
+    var readsRemaining = 3
     for attempt in 0..<3 {
       if attempt > 0 { wait(0.45) }
-      guard safeToEnable() else { return .panelChanged }
+      var state = identity()
+      while state == .unavailable && readsRemaining > 0 {
+        readsRemaining -= 1
+        wait(0.15)
+        state = identity()
+      }
+      guard state == .original else { return state == .changed ? .panelChanged : .identityUnavailable }
       last = configure(true)
       if last == 0 {
         return disable == 0 ? .completed : .failedToDisable(disable)
@@ -63,8 +79,7 @@ public struct ActivationRequest: Codable {
     self.size = size
   }
 
-  /// Only permit a single external main display and, optionally, its built-in
-  /// mirror sink. A second screen reported by CoreGraphics isn't a backup here.
+  /// 先限制在线屏幕数量，随后由 currentPanel 核对唯一外屏是否为主屏，第二块屏幕是否为镜像内屏。
   private static func online() -> [CGDirectDisplayID]? {
     var ids = [CGDirectDisplayID](repeating: 0, count: 3)
     var n: UInt32 = 0
@@ -86,27 +101,34 @@ public struct ActivationRequest: Codable {
     guard hd_activation_available() == 1 else { throw DisplayFailure("当前系统没有提供软件重连接口。") }
     guard AirProfile.canRequest(size), let live = currentPanel(), live.screen == screen,
           live.current == original, live.contains(original) else {
-      throw DisplayFailure("请确认 H27T22C 是唯一横向外接主屏，且当前档位未变。")
+      throw DisplayFailure("请确认只外接了 H27T22C，并将它设为主屏。屏幕旋转应为 0°，当前档位需保持不变。")
     }
-    guard live.choices(size).isEmpty else { throw DisplayFailure("该档位现已可用，请直接从分辨率菜单选择。") }
+    guard live.choices(size).isEmpty else { throw DisplayFailure("此分辨率已有可用档位，无需重连。") }
     let store = try screen.overrideStore()
     let plan = try store.plan(sizes: [(size.width, size.height)])
     if requireInstalled && !plan.added.isEmpty {
-      throw DisplayFailure("待激活的尺寸尚未写入，已停止操作。")
+      throw DisplayFailure("此分辨率尚未写入显示配置，已停止重连。")
     }
   }
 
-  /// An offline ID may no longer report EDID. Reject an online replacement,
-  /// any new external panel, or an ID now used by the internal screen.
-  public func canEnableOriginalID() -> Bool {
-    guard screen.isTarget, screen.id != 0, CGDisplayIsBuiltin(screen.id) == 0 else { return false }
+  /// 停用后的原 ID 可能读不到 EDID。先排除内屏占用和其他外屏，再核对仍在线的原屏。
+  public func originalIDStatus() -> ActivationCycle.Identity {
+    guard screen.isTarget, screen.id != 0, CGDisplayIsBuiltin(screen.id) == 0 else { return .changed }
     var ids = [CGDirectDisplayID](repeating: 0, count: 3)
     var n: UInt32 = 0
-    guard CGGetOnlineDisplayList(3, &ids, &n) == .success else { return false }
-    guard ids.prefix(Int(n)).allSatisfy({ $0 == screen.id || CGDisplayIsBuiltin($0) != 0 }) else {
-      return false
+    guard CGGetOnlineDisplayList(3, &ids, &n) == .success else { return .unavailable }
+    let online = ids.prefix(Int(n))
+    guard online.allSatisfy({ $0 == screen.id || CGDisplayIsBuiltin($0) != 0 }) else {
+      return .changed
     }
-    return CGDisplayIsOnline(screen.id) == 0 || screen.samePanel(as: DisplayIdentity(screen.id))
+    let present = CGDisplayIsOnline(screen.id) != 0
+    guard online.contains(screen.id) == present else { return .unavailable }
+    if !present { return .original } // 原 ID 已离线且未发现替代外屏，允许尝试重新启用。
+    let actual = DisplayIdentity(screen.id)
+    guard actual.vendor != 0, actual.product != 0, screen.serial == 0 || actual.serial != 0 else {
+      return .unavailable
+    }
+    return screen.samePanel(as: actual) ? .original : .changed
   }
 }
 #endif

@@ -3,6 +3,52 @@ import Testing
 @testable import HiDPICore
 
 struct StartupStoreTests {
+  @Test func failedLaunchSurvivesRestartAndRequiresExplicitRetry() throws {
+    let prefs = TestDefaults()
+    let store = PendingStore(defaults: prefs)
+    let size = DesktopSize(1280, 720)
+    let target = AirMode(id: 11, size: size, pixels: size.doubled, hz: 75)
+    let current = AirMode(id: 12, size: size, pixels: size, hz: 75)
+    store.request = PendingActivation(size: size, serial: 40)
+    #expect(store.begin(target, serial: 41) == nil)
+    #expect(store.begin(current, serial: 40) == nil)
+    let started = try #require(store.begin(target, serial: 40))
+    // A helper launch failure has no final decision. No automatic re-prompt.
+    let reopened = PendingStore(defaults: prefs)
+    let paused = try #require(reopened.request)
+    #expect(paused == started)
+    #expect(paused.needsRetry)
+    #expect(!paused.canAutoPreview)
+    #expect(paused.decision(serial: 40, current: current, target: target, loginPending: true) == .wait)
+    #expect(paused.decision(serial: 40, current: current, target: target, loginPending: false,
+                            manual: true) == .preview(target, restoreColor: false))
+    var window = PendingActivation.RetryWindow()
+    let retry = window.retryAfterMiss(paused, serial: 40)
+    #expect(!retry)
+    reopened.finish(reopened.begin(target, serial: 40))
+    #expect(store.request == nil)
+    store.request = PendingActivation(size: AirProfile.recommended, serial: 40)
+    store.finish(started)
+    #expect(store.request?.size == AirProfile.recommended)
+  }
+
+  @Test func deferredLoginDistinguishesActiveDelayedAndManualModes() throws {
+    let size = DesktopSize(1920, 1080)
+    let target = AirMode(id: 1, size: size, pixels: size.doubled, hz: 75)
+    let low = AirMode(id: 2, size: size, pixels: size, hz: 75)
+    let old = Data(#"{"size":{"width":1920,"height":1080},"serial":40}"#.utf8)
+    let request = try #require(PendingActivation.read(old))
+    #expect(request.canAutoPreview)
+    #expect(request.decision(serial: 40, current: target, target: target, loginPending: true)
+      == .active(restoreColor: true))
+    #expect(request.decision(serial: 40, current: target, target: target, loginPending: false)
+      == .active(restoreColor: false))
+    #expect(request.decision(serial: 40, current: low, target: target, loginPending: true)
+      == .preview(target, restoreColor: true))
+    #expect(request.decision(serial: 40, current: low, target: nil, loginPending: true) == .wait)
+    #expect(request.decision(serial: 41, current: low, target: target, loginPending: true) == .wait)
+  }
+
   @Test func deferredRequestNeverFollowsAnotherPanelOrAnUnknownLegacyOwner() throws {
     let wanted = DesktopSize(1680, 1050)
     let pending = PendingActivation(size: wanted, serial: 40)

@@ -69,17 +69,31 @@ int hd_display_profile_verified(const char *path) {
   }
 }
 
-int hd_apply_color_profile(uint32_t displayID, const char *path) {
+static bool unchangedProfile(const char *path, const struct stat *before) {
+  struct stat now;
+  return !lstat(path, &now) && S_ISREG(now.st_mode) && before->st_dev == now.st_dev &&
+         before->st_ino == now.st_ino && before->st_size == now.st_size &&
+         before->st_ctimespec.tv_sec == now.st_ctimespec.tv_sec &&
+         before->st_ctimespec.tv_nsec == now.st_ctimespec.tv_nsec &&
+         before->st_mtimespec.tv_sec == now.st_mtimespec.tv_sec &&
+         before->st_mtimespec.tv_nsec == now.st_mtimespec.tv_nsec;
+}
+
+int hd_apply_color_profile(uint32_t displayID, const char *path, int (^ready)(void)) {
   @autoreleasepool {
     CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
     if (!uuid) return -1;
     @try {
       id value = (__bridge id)kCFNull;
+      struct stat original;
       if (path) {
+        if (lstat(path, &original) || !S_ISREG(original.st_mode)) return -5;
         value = verifiedProfileURL(path);
         if (!value) return -5;
       }
       NSDictionary *info = @{(__bridge id)kColorSyncDeviceDefaultProfileID: value};
+      if (path && !unchangedProfile(path, &original)) return -5;
+      if (!ready || !ready()) return -6;
       return ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid,
                                               (__bridge CFDictionaryRef)info) ? 0 : -2;
     } @catch (NSException *exception) {

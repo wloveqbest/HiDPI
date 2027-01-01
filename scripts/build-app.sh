@@ -11,7 +11,7 @@ APP_NAME="HiDPI"
 BUNDLE_ID="pro.local.hidpi.air"
 VERSION="$(sed -n 's/^public let hidpiVersion = "\([0-9][0-9.]*\)"$/\1/p' Sources/HiDPICore/DisplayCatalog.swift)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式错误" >&2; exit 1; }
-BUILD=214
+BUILD=222
 DIST="$ROOT/dist"
 OUTPUT="$DIST/$APP_NAME.app"
 DMG="$APP_NAME-$VERSION.dmg"
@@ -51,7 +51,8 @@ cp "$BIN_DIR/HiDPIMenuBar" "$APP/Contents/MacOS/hidpi"
 cp "$BIN_DIR/hidpi" "$APP/Contents/MacOS/hidpi-cli"
 MIRROR="$APP/Contents/MacOS/HiDPIMirror"
 xcrun clang -std=c11 -Os -mmacosx-version-min=12.0 -Wall -Wextra -Werror -Wl,-dead_strip \
-  scripts/headless/HiDPIMirror.c -framework CoreGraphics -framework CoreFoundation -framework SystemConfiguration -o "$MIRROR"
+  -DHIDPI_WALLPAPER scripts/headless/{HiDPIMirror,Wallpaper}.c \
+  -framework CoreGraphics -framework CoreFoundation -framework SystemConfiguration -o "$MIRROR"
 /usr/bin/strip -S -x "$APP/Contents/MacOS/hidpi" "$APP/Contents/MacOS/hidpi-cli" "$MIRROR"
 codesign --force --sign - --identifier "$BUNDLE_ID.mirror" "$MIRROR"
 MIRROR_SHA="$(shasum -a 256 "$MIRROR" | awk '{print $1}')"

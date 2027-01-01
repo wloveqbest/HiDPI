@@ -44,7 +44,7 @@ extension StartupDefaults {
   return url.standardizedFileURL.path
 }
 
-/// A short-lived draft for DisplayPanel, with no window or modal event loop.
+/// 只维护本次编辑的草稿与校验结果。保存时由应用代理重新核对当前屏幕。
 @MainActor final class StartupEditor {
   enum Change {
     case size(DesktopSize), rate(Int?), profile(StartupColor), density(Bool), current, standard
@@ -56,9 +56,14 @@ extension StartupDefaults {
   private let sizes: [DesktopSize]
   private var colors: [(value: StartupColor, name: String)] = [(.unchanged, "不更改颜色")]
   private(set) var draft: StartupDefaults
-  // Keep the catalog's preferred order for “沿用当前”. Only the menu sorts by Hz.
+  // “沿用当前刷新率”按模式表的优先顺序匹配，只有菜单按频率排序。
   private var rates: [AirMode] = []
-  private var fileSelectionFailed = false
+  private enum FileCheck: Equatable { case idle, checking(UUID), failed }
+  private var fileCheck = FileCheck.idle
+  var isCheckingFile: Bool {
+    if case .checking = fileCheck { return true }
+    return false
+  }
   private(set) var densityEnabled = false
   private(set) var canSave = false
   private(set) var hint = ""
@@ -76,8 +81,7 @@ extension StartupDefaults {
         add(row.path.map(StartupColor.file) ?? .system, name: row.name)
       }
     }
-    // Retain the saved selection even when ColorSync is unreadable. Never
-    // infer a factory profile or silently replace the user's saved choice.
+    // ColorSync 不可读时仍保留已保存的选择，不能自行推断出厂配置。
     add(saved.color, name: saved.color.label)
     validate()
   }
@@ -86,7 +90,7 @@ extension StartupDefaults {
     guard !colors.contains(where: { $0.value == value }) else { return }
     var label = name
     var number = 2
-    // Put the number first so the compact panel cannot truncate it away.
+    // 同名文件的编号放在前面，避免长文件名截断后无法区分。
     while colors.contains(where: { $0.name == label }) { label = "(\(number)) \(name)"; number += 1 }
     colors.append((value, label))
   }
@@ -107,7 +111,7 @@ extension StartupDefaults {
     switch picker {
     case .resolution:
       return sizes.map { size in
-        // The native flag belongs to a specific mode, including its refresh rate.
+        // 原生标记属于具体显示模式，同一尺寸在不同刷新率下可能不同。
         let preferred = draft.milliHz.flatMap { rate in
           catalog.choices(size).first { $0.milliHz == rate }
         }
@@ -140,16 +144,26 @@ extension StartupDefaults {
     }
   }
 
-  func chooseFile(_ path: String) {
-    guard let profile else { return }
-    guard ColorProfileCatalog.verified(path) else {
-      fileSelectionFailed = true
+  // 换颜色、重置草稿或选择其他文件后，旧文件的异步检查结果必须失效。
+  func beginFileCheck() -> UUID? {
+    guard profile != nil else { return nil }
+    let id = UUID()
+    fileCheck = .checking(id)
+    validate(previous: draft)
+    return id
+  }
+
+  func finishFileCheck(_ id: UUID, path: String, valid: Bool) -> Bool {
+    guard let profile, fileCheck == .checking(id) else { return false }
+    guard valid else {
+      fileCheck = .failed
       validate(previous: draft)
-      return
+      return true
     }
     let color: StartupColor = path == profile.factory ? .system : .file(path)
     add(color, name: color.label)
     change(.profile(color))
+    return true
   }
 
   func change(_ change: Change) {
@@ -157,11 +171,11 @@ extension StartupDefaults {
     defer { validate(previous: previous) }
     var size = draft.size, high = draft.hiDPI, hz = draft.milliHz, color = draft.color
     switch change {
-    case .current: fileSelectionFailed = false; draft = current; return
-    case .standard: fileSelectionFailed = false; draft = .standard; return
+    case .current: fileCheck = .idle; draft = current; return
+    case .standard: fileCheck = .idle; draft = .standard; return
     case .size(let new): size = new
     case .rate(let new): hz = new
-    case .profile(let new): fileSelectionFailed = false; color = new
+    case .profile(let new): fileCheck = .idle; color = new
     case .density(let new): high = new
     }
     draft = StartupDefaults(size: size, hiDPI: high, milliHz: hz, color: color)
@@ -177,9 +191,10 @@ extension StartupDefaults {
       hint = "颜色读取失败，请选“不更改颜色”"
       return
     }
-    guard !fileSelectionFailed else {
-      hint = "文件无效，请重新选择颜色描述文件"
-      return
+    switch fileCheck {
+    case .checking: hint = "正在检查颜色描述文件…"; return
+    case .failed: hint = "文件无效，请重新选择颜色描述文件"; return
+    case .idle: break
     }
     guard !rates.isEmpty else {
       hint = densityEnabled ? "此尺寸不支持当前密度，请切换 HiDPI" : "此档位不可用，请更换分辨率"
@@ -194,16 +209,16 @@ extension StartupDefaults {
       hint = "此刷新率不可用，请重新选择"
       return
     }
-    // A partial ColorSync record may expose the custom selection alone.
-    // Another timing gets its own record and is checked after its preview.
+    // 当前档位可能只有自定颜色记录。切换档位时须在预览后核对目标档位的颜色。
     if draft.color == .system, target.sameRendering(as: catalog.current),
        profile?.update(to: nil) == .missingFactory {
       hint = "系统默认颜色不可用，请重新检测"
       return
     }
     canSave = true
-    if !target.sameRendering(as: catalog.current) { hint = "先预览 15 秒，确认后保存" }
-    else if !login { hint = "保存后应用。开机自启已关闭" }
-    else { hint = "保存后应用，登录时自动恢复" }
+    let preview = !target.sameRendering(as: catalog.current)
+    let next = preview ? "先预览 \(DisplayTiming.confirmationSeconds) 秒" : "应用并保存"
+    if !login { hint = "\(next) · 开机自启已关闭" }
+    else { hint = next + (preview ? "，确认后保存" : "，登录时自动恢复") }
   }
 }

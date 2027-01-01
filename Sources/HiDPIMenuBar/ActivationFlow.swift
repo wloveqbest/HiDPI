@@ -23,7 +23,8 @@ enum ActivationFlow {
   private static func launch(_ request: ActivationRequest, inspectOnly: Bool) async throws -> HelperRunner.Result {
     try await HelperRunner.run(executable: DisplayHelper.url(),
       arguments: [inspectOnly ? "__air-check" : "__air-cycle"],
-      input: try JSONEncoder().encode(request), timeout: inspectOnly ? 10 : 12)
+      input: try JSONEncoder().encode(request),
+      timeout: inspectOnly ? DisplayTiming.inspectionTimeout : DisplayTiming.reconnectTimeout)
   }
 
   static func preflight(_ request: ActivationRequest) async throws {
@@ -37,10 +38,8 @@ enum ActivationFlow {
     guard screen.supportsStartup, let catalog = DisplayCatalog(screen) else {
       throw DisplayFailure("未找到横向 H27T22C 主屏。")
     }
-    let targets = AirProfile.sizes(in: catalog.modes).filter {
-      AirProfile.canRequest($0) && catalog.choices($0).isEmpty
-    }
-    if targets.isEmpty { print("全部预设均已可用。") }
+    let targets = AirProfile.preflightCandidates(in: catalog.modes)
+    if targets.isEmpty { print("全部预设和已列出的可补建尺寸均有 HiDPI。") }
     for target in targets {
       let request = ActivationRequest(catalog, size: target)
       try await preflight(request)

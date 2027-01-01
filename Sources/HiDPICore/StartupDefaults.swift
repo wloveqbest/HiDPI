@@ -1,19 +1,17 @@
 import Foundation
 
-/// Leaving ColorSync alone and explicitly restoring the factory profile are
-/// separate choices. The path of a custom profile stays local to this Mac.
+/// “不更改颜色”会跳过颜色设置，“系统默认”会恢复出厂描述文件。自定描述文件按本机路径保存。
 public enum StartupColor: Codable, Equatable, Sendable {
   case unchanged
   case system
   case file(String)
 }
 
-/// Persist only properties that survive WindowServer assigning new mode IDs.
+/// WindowServer 可能重新分配模式 ID，因此只保存能用于重新匹配档位的属性。
 public struct StartupDefaults: Codable, Equatable, Sendable {
   public let size: DesktopSize
   public let hiDPI: Bool
-  /// nil follows the current refresh rate. A stored zero requests the
-  /// actual automatic mode, if offered by this display.
+  /// nil 表示尽量沿用当前刷新率。0 表示必须匹配系统提供的自动刷新率档位。
   public let milliHz: Int?
   public let color: StartupColor
 
@@ -27,8 +25,7 @@ public struct StartupDefaults: Codable, Equatable, Sendable {
   public static let standard = StartupDefaults(size: AirProfile.recommended, hiDPI: true,
                                                 milliHz: nil, color: .unchanged)
 
-  /// A stored mode may be outside the dimensions allowed for adding new
-  /// overrides. Its rendered pixel dimensions must still fit a UInt32.
+  /// 系统现有档位可以超出自定尺寸的范围，渲染后的像素宽高仍需在 UInt32 范围内。
   public var isValid: Bool {
     let limit = Int(UInt32.max) / (hiDPI ? 2 : 1)
     guard (1...limit).contains(size.width), (1...limit).contains(size.height) else { return false }

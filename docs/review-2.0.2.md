@@ -34,7 +34,7 @@ hdiutil verify dist/HiDPI-2.0.2.dmg
 - Swift 测试共 9 组、90 项通过。离线面板与实屏检查各通过 50 轮释放测试，实屏枚举到 101 个显示模式，五档快捷选择均可用。
 - 只读挂载 DMG，核对包内容、架构、签名、应用程序目录链接和版本。已安装版本与构建目录内的应用逐文件一致。
 - 在同一用户目录从 v2.0.0 升级，首次使用 `--preserve-current` 启动。前后核对 1920×1080 HiDPI、75 Hz、3840×2160 渲染、Display P3、开机自启和系统常亮断言。登录项、用户偏好、显示器覆盖配置和另行保留的 v1.0.0 内容均未变化。
-- [浅色面板](light.png)、[深色面板](dark.png)、[浅色默认设置](defaults-light.png)和[深色默认设置](defaults-dark.png)由安装后的 AppKit 视图离屏渲染。非活动窗口的系统开关可能呈灰色，滑块在右侧表示启用。
+- [浅色面板](history/2.0.2/light.png)、[深色面板](history/2.0.2/dark.png)、[浅色默认设置](history/2.0.2/defaults-light.png)和[深色默认设置](history/2.0.2/defaults-dark.png)由安装后的 AppKit 视图离屏渲染。非活动窗口的系统开关可能呈灰色，滑块在右侧表示启用。
 
 ## 验证边界
 

@@ -1,5 +1,4 @@
-/// Classify the actual candidate at the selected refresh rate. A configuration
-/// entry alone cannot tell whether the panel considers a mode native.
+/// 根据候选档位的实际渲染比例和系统原生标记分类。仅凭配置条目无法判断是否原生。
 public enum HiDPIAvailability: String, Equatable, Sendable {
   case native = "原生 HiDPI"
   case scaled = "缩放 HiDPI"

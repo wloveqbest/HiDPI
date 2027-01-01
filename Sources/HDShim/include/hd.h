@@ -6,7 +6,8 @@ int hd_display_profile_available(const char *path);
 int hd_display_profile_verified(const char *path);
 // On success, free both returned strings. A null selection means system default.
 int hd_read_color_profile(uint32_t displayID, char **factoryPath, char **selection);
-int hd_apply_color_profile(uint32_t displayID, const char *path);
+// Synchronous guard runs after full ICC verification and immediately before commit.
+int hd_apply_color_profile(uint32_t displayID, const char *path, int (^ready)(void));
 int hd_prevent_sleep(int enable);
 int hd_sleep_prevented(void);
 int hd_activation_available(void);

@@ -6,7 +6,7 @@ import CoreGraphics
 import IOKit.graphics
 #endif
 
-public let hidpiVersion = "2.1.4"
+public let hidpiVersion = "2.2.2"
 public let hidpiRelease = "HiDPI v\(hidpiVersion)"
 
 public struct DisplayIdentity: Codable, Equatable, Sendable {
@@ -14,6 +14,7 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
   public let vendor: UInt32
   public let product: UInt32
   public let serial: UInt32
+  /// 初始化时仅记录是否加入镜像组。须通过 validRoute 才能确认外屏为源、内屏为副屏。
   public let mirrorsBuiltin: Bool
   public let rotation: Double
 
@@ -29,8 +30,7 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
   public var isTarget: Bool { AirProfile.isH27(vendor: vendor, product: product) }
   public var model: String { String(format: "%04x:%04x", vendor, product) }
 
-  /// A soft reconnect may reassign the numeric ID. The caller validates
-  /// the new route separately, after the panel has been re-enabled.
+  /// 软件重连可能改变显示器 ID。仅在序列号非零且匹配时接受新 ID，镜像关系由调用方另行核对。
   public func samePanel(as other: DisplayIdentity) -> Bool {
     vendor == other.vendor && product == other.product && serial == other.serial &&
       (id == other.id || serial != 0)
@@ -38,8 +38,7 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
 
   private var validRoute: Bool {
     guard mirrorsBuiltin else { return true }
-    // On this M1 the panel is physically missing but still reported as a mirror sink.
-    // Only address the H27T22C source, never the built-in member or another monitor.
+    // 拆掉内屏后系统仍可能将它列为镜像副屏。镜像组只允许 H27T22C 主屏向该内屏输出。
     guard isTarget, CGDisplayIsMain(id) != 0, CGDisplayMirrorsDisplay(id) == 0 else { return false }
     var ids = [CGDirectDisplayID](repeating: 0, count: 3)
     var count: UInt32 = 0
@@ -54,14 +53,13 @@ public struct DisplayIdentity: Codable, Equatable, Sendable {
       CGDisplayIsBuiltin(id) == 0 && self == Self(id) && validRoute
   }
 
-  /// Secondary displays remain readable for CLI diagnostics. Menu actions
-  /// must still address the current main display at the time of the write.
+  /// 命令行诊断可以读取独立副屏。面板执行更改前必须再次确认当前外接主屏。
   public var isMainExternal: Bool { available && CGDisplayIsMain(id) != 0 }
   public var supportsStartup: Bool { isTarget && rotation == 0 && isMainExternal }
 
   public func overrideStore() throws -> ScaleOverride {
     guard supportsStartup else {
-      throw DisplayFailure("请将横向 H27T22C（4d67:2753）设为主屏。使用镜像时请将内建屏设为镜像副屏。")
+      throw DisplayFailure("请将 H27T22C 设为主屏，旋转角度设为 0°。使用镜像时，仅让内建屏镜像外接主屏。")
     }
     return try ScaleOverride(vendor: vendor, product: product)
   }
@@ -77,8 +75,7 @@ public struct DisplayCatalog {
   public let screen: DisplayIdentity
   public let current: AirMode
   public let modes: [AirMode]
-  // CoreGraphics can reuse IDs and replace handles on reconnect. Both indexes
-  // belong only to this enumeration. Keep modes in report order for the CLI.
+  // 重连后模式 ID 可能被复用，句柄也可能被替换。两个索引仅供本轮查询使用，保留系统报告顺序。
   private let refs: [AirMode: CGDisplayMode]
   private let bySize: [DesktopSize: [AirMode]]
 
@@ -100,7 +97,7 @@ public struct DisplayCatalog {
       values.append(item)
       groups[item.size, default: []].append(item)
     }
-    // A reconfiguration can occur between the two enumerations.
+    // 两次枚举之间显示配置可能发生变化，合并后再核对一次。
     guard !values.isEmpty, screen.available, Self.read(screen.id) == current else { return nil }
     modes = values
     refs = handles
@@ -113,8 +110,7 @@ public struct DisplayCatalog {
     guard size.width > 0, size.height > 0, pixels.width > 0, pixels.height > 0 else { return nil }
     let rate = mode.refreshRate
     let item = AirMode(id: mode.ioDisplayModeID, size: size, pixels: pixels, hz: rate)
-    // Only an actual zero denotes automatic refresh. Invalid readings must
-    // never shadow a real automatic mode with the same mode number.
+    // 只有系统明确返回 0 才表示自动刷新率，排除被取整为 0 的无效读数。
     guard rate == 0 || (1..<10_000_000).contains(item.milliHz) else { return nil }
     return item
   }
@@ -135,8 +131,7 @@ public struct DisplayCatalog {
     refs[mode] != nil
   }
 
-  /// During login the current desktop can precede its entry in the mode list.
-  /// A renumbered equivalent is sufficient for recovery, never for a stale write.
+  /// 登录时当前画面可能早于对应档位出现。恢复检查允许等效档位重新编号，写入仍需最新句柄。
   public var listsCurrentRendering: Bool {
     contains(current) || modes.contains { $0.sameRendering(as: current) }
   }
@@ -151,9 +146,8 @@ public struct DisplayCatalog {
     return HiDPIAvailability(mode: mode, isNative: native)
   }
 
-  /// A reconnect can replace the mode list without changing the current mode.
-  /// Resolve the handle again immediately before writing. A preview requires
-  /// both exact modes, including its original fallback at confirmation.
+  /// 重连后画面可能未变，档位列表却已更新。写入前重新获取目标句柄，
+  /// 预览与确认时还要确保原档位仍可用于回退。
   public func switchTo(_ mode: AirMode, keepForSession: Bool, expecting before: AirMode,
                        requiring fallback: AirMode? = nil) throws {
     let preview = !keepForSession || fallback != nil
@@ -175,8 +169,7 @@ public struct DisplayCatalog {
       CGCancelDisplayConfiguration(config)
       throw DisplayFailure("系统拒绝了这个档位（\(result.rawValue)）。")
     }
-    // WindowServer can retire the target or the preview's rollback mode
-    // while staging, even when the displayed mode still reads as before.
+    // 准备配置时目标或回退档位仍可能失效，提交前再次核对。
     guard liveTarget() != nil else {
       CGCancelDisplayConfiguration(config)
       throw DisplayFailure("显示配置期间外屏或可用档位发生变化，已取消切换。")
@@ -212,9 +205,12 @@ public struct PreviewRequest: Codable, Sendable {
   public let target: AirMode
 
   public let forStartup: Bool
+  public let loginEnabled: Bool?
 
-  public init(_ catalog: DisplayCatalog, target: AirMode, forStartup: Bool = false) {
+  public init(_ catalog: DisplayCatalog, target: AirMode, forStartup: Bool = false,
+              loginEnabled: Bool? = nil) {
     self.forStartup = forStartup
+    self.loginEnabled = loginEnabled
     self.screen = catalog.screen
     self.initial = catalog.current
     self.target = target

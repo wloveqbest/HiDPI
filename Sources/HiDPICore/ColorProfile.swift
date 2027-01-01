@@ -3,8 +3,7 @@ import Foundation
 import HDShim
 #endif
 
-/// Only the active ColorSync mode matters. The internal LCD and the other HDMI
-/// timings can have their own profiles and must not appear as choices here.
+/// 只读取当前外屏、当前显示模式的 ColorSync 记录。内屏或其他信号时序可能使用不同的描述文件。
 public struct DisplayColor: Equatable, Sendable {
   public struct Choice: Equatable, Sendable {
     public let name: String
@@ -29,8 +28,7 @@ public struct DisplayColor: Equatable, Sendable {
     case unchanged, stale, missingFactory, apply(String?)
   }
 
-  // ColorSync can publish the custom selection before its factory profile.
-  // Once a factory path is known it must remain stable through the write.
+  // ColorSync 可能稍后才返回出厂路径。一旦路径已知，写入期间必须保持一致。
   private func matchesFactory(from previous: DisplayColor) -> Bool {
     previous.factory == nil || previous.factory == factory
   }
@@ -39,11 +37,9 @@ public struct DisplayColor: Equatable, Sendable {
     let desired = target(path)
     guard desired != selected else { return .unchanged }
     if let snapshot {
-      // A different timing may have its own ColorSync record. Only a
-      // confirmed change of factory profile allows a fresh selection.
+      // 预览改变信号时序后，只有新旧出厂路径均已知且不同时，才可按新的颜色记录处理。
       let differentRecord = afterPreview && factory != nil && snapshot.factory != nil && factory != snapshot.factory
-      // A newly published factory path can turn an explicit selection into
-      // the equivalent system default without changing the effective color.
+      // 若稍后读到的出厂路径恰好等于原选项，实际颜色仍是系统默认。
       if !differentRecord && (!matchesFactory(from: snapshot) || target(snapshot.selected) != selected) {
         return .stale
       }
@@ -66,18 +62,17 @@ public struct DisplayColor: Equatable, Sendable {
       let file = URL(fileURLWithPath: selected)
       let ext = file.pathExtension.lowercased()
       var name = (ext == "icc" || ext == "icm") ? file.deletingPathExtension().lastPathComponent : file.lastPathComponent
-      // macOS generates filenames like <monitor>-<UUID>.icc.
+      // macOS 可能在显示器名后追加 UUID，展示时省略该后缀。
       if name.count > 37, name.suffix(37).first == "-", UUID(uuidString: String(name.suffix(36))) != nil {
         name.removeLast(37)
       }
       name = name.components(separatedBy: .controlCharacters).joined(separator: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      return name.isEmpty || UUID(uuidString: name) != nil ? "自定义" : String(name.prefix(36))
+      return name.isEmpty || UUID(uuidString: name) != nil ? "未命名描述文件" : String(name.prefix(36))
     }
   }
 
-  /// A user calibration can have the same filename as a built-in profile,
-  /// or even be named “系统默认.icc”. Identify built-ins by full path.
+  /// 自定描述文件可能与内置文件同名，甚至叫“系统默认.icc”。按完整路径识别内置文件。
   public var profileLabel: String {
     guard let selected, selected != Self.sRGB, selected != Self.p3 else { return displayName }
     return "自定 · " + displayName
@@ -89,8 +84,7 @@ public struct DisplayColor: Equatable, Sendable {
       guard path == selected || available(path) else { continue }
       rows.append(Choice(name: name, path: path, checked: selected == path))
     }
-    // An explicitly selected calibration is still visible even if it lives outside
-    // the standard directories or shares its filename with a built-in profile.
+    // 当前选中的自定文件即使位于其他目录或与内置文件同名，也要单独展示。
     if let selected, !rows.contains(where: { $0.checked }) {
       rows.append(Choice(name: profileLabel, path: selected, checked: true))
     }
@@ -104,14 +98,18 @@ public enum ColorProfileCatalog {
     !path.utf8.contains(0) && hd_display_profile_available(path) != 0
   }
 
-  /// Read-only check for a file the user picked. Menu building uses the cheaper header probe.
+  /// 完整校验用户选择的文件。构建选项列表时只检查文件头。
   public static func verified(_ path: String) -> Bool {
     guard !path.utf8.contains(0), ["icc", "icm"].contains((path as NSString).pathExtension.lowercased())
       else { return false }
     return hd_display_profile_verified(path) != 0
   }
 
-  /// nil indicates an unavailable device query, never an inferred factory profile.
+  public static func verifiedAsync(_ path: String) async -> Bool {
+    await Task.detached(priority: .userInitiated) { verified(path) }.value
+  }
+
+  /// 返回 nil 表示无法读取颜色设置，此时不能推断为系统默认。
   public static func current(displayID: UInt32) -> DisplayColor? {
     var factory: UnsafeMutablePointer<CChar>?
     var custom: UnsafeMutablePointer<CChar>?
@@ -120,12 +118,17 @@ public enum ColorProfileCatalog {
     return DisplayColor(factory: factory.map { String(cString: $0) }, custom: custom.map { String(cString: $0) })
   }
 
-  public static func apply(displayID: UInt32, path: String?) -> Int32 {
-    if let path {
-      guard !path.utf8.contains(0) else { return -5 }
-      return hd_apply_color_profile(displayID, path)
-    }
-    return hd_apply_color_profile(displayID, nil)
+  /// 文件可能位于外部存储设备。后台校验完成后，写入前再次核对主屏、档位和颜色。
+  public static func apply(screen: DisplayIdentity, mode: AirMode, before: DisplayColor,
+                           path: String?) async -> Int32 {
+    if path?.utf8.contains(0) == true { return -5 }
+    return await Task.detached(priority: .userInitiated) {
+      hd_apply_color_profile(screen.id, path) {
+        guard current(displayID: screen.id) == before, screen.isMainExternal,
+              DisplayCatalog.read(screen.id) == mode else { return 0 }
+        return 1
+      }
+    }.value
   }
 }
 #endif

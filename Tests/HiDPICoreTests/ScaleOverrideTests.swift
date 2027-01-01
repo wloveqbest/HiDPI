@@ -232,6 +232,33 @@ struct ScaleOverrideTests {
     #endif
   }
 
+  @Test func writerLockRejectsConcurrentWorkAndReleasesAfterProcessDeath() throws {
+    let home = "/tmp/hidpi-lock-\(UUID().uuidString)"
+    let fs = FileManager.default
+    try fs.createDirectory(atPath: home, withIntermediateDirectories: false)
+    defer { try? fs.removeItem(atPath: home) }
+    func process(_ script: String) throws -> Process {
+      let p = Process()
+      p.executableURL = URL(fileURLWithPath: "/bin/sh")
+      p.arguments = ["-c", ScaleOverride.withExclusiveLock(script, directory: home)]
+      try p.run()
+      return p
+    }
+    let holder = try process("echo ready > '\(home)/ready'\nexec /bin/sleep 5")
+    for _ in 0..<100 where !fs.fileExists(atPath: home + "/ready") {
+      Thread.sleep(forTimeInterval: 0.01)
+    }
+    try #require(fs.fileExists(atPath: home + "/ready"))
+    let other = try process("exit 0")
+    other.waitUntilExit()
+    #expect(other.terminationStatus == 72)
+    if holder.isRunning { _ = kill(holder.processIdentifier, SIGKILL) }
+    holder.waitUntilExit()
+    let next = try process("exit 0")
+    next.waitUntilExit()
+    #expect(next.terminationStatus == 0)
+  }
+
   /// Run the actual commit logic without administrator privileges. Redirect all
   /// absolute configuration paths to one new private fixture directory.
   @Test func testSandboxCommitRejectsLinksAndStaleSnapshots() throws {

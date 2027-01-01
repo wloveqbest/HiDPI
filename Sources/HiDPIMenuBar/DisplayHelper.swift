@@ -19,13 +19,13 @@ enum DisplayHelper {
     return DisplayFailure(result.diagnostic.isEmpty ? "辅助进程未正常完成。" : String(result.diagnostic.prefix(600)))
   }
 
-  /// Exercise the same host check, pipes and watchdog as a preview without
-  /// reading a display, presenting a dialog or running the app delegate.
+  /// 复用预览的进程校验、通信和超时保护，不读取显示器，也不启动面板或确认框。
   @MainActor static func inspect() async throws {
     let tool = try url()
     let nonce = UUID()
     let result = try await HelperRunner.run(executable: tool, arguments: ["__inspect-helper"],
-                                            input: try JSONEncoder().encode(nonce), timeout: 10)
+                                            input: try JSONEncoder().encode(nonce),
+                                            timeout: DisplayTiming.inspectionTimeout)
     guard result.exitCode == 0 else { throw error(result) }
     let reply = "\(hidpiRelease) \(nonce.uuidString)"
     guard result.diagnostic.components(separatedBy: .newlines).contains(reply) else {
@@ -34,8 +34,14 @@ enum DisplayHelper {
     print("辅助进程检查通过 · \(hidpiRelease) · \(tool.lastPathComponent) · 已核对菜单进程及双向数据 · 未切换显示模式")
   }
 
-  /// A helper can exit abnormally after committing a session mode. Only
-  /// roll back an added mode if a failed preview has verifiably reverted.
+  /// 只有启动失败或辅助进程明确报告预检未通过，才能确定没有尝试切换。
+  /// 进程异常退出也可保留等待记录，但必须先核对当前画面。
+  struct PreviewNotStarted: LocalizedError {
+    let errorDescription: String?
+    init(_ cause: Error) { errorDescription = cause.localizedDescription }
+  }
+
+  /// 进程可能在提交显示模式后异常退出。未核实最终画面时要保留新增档位。
   struct UnverifiedPreview: LocalizedError {
     let expected: AirMode
     let diagnostic: String?
@@ -56,14 +62,21 @@ enum DisplayHelper {
     throw DisplayFailure("无法确认 \(expected.title)，请检查外屏。")
   }
 
+  /// 只有核对过最终模式才返回结果。true 表示已保留目标档位，false 表示已恢复原档位。
   @discardableResult @MainActor static func preview(_ request: PreviewRequest) async throws -> Bool {
-    let result = try await HelperRunner.run(executable: url(), arguments: ["__preview"],
-                                            input: try JSONEncoder().encode(request), timeout: 28)
+    let result: HelperRunner.Result
+    do {
+      result = try await HelperRunner.run(executable: url(), arguments: ["__preview"],
+                                          input: try JSONEncoder().encode(request),
+                                          timeout: DisplayTiming.previewTimeout)
+    } catch {
+      throw PreviewNotStarted(error)
+    }
+    if result.exitCode == 3 { throw PreviewNotStarted(error(result)) }
     let kept = result.exitCode == 0
     let decided = kept || result.exitCode == 2
     let expected = kept ? request.target : request.initial
-    // A crashed or timed-out helper may have left a temporary mode in flight.
-    // Give WindowServer the same opportunity to restore it as on cancellation.
+    // 异常退出或超时后，系统也需要时间清理临时显示模式。
     do { try await verifyMode(request.screen, expected: expected) }
     catch {
       throw UnverifiedPreview(expected: expected,

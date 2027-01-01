@@ -179,6 +179,12 @@ static const char *run(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef HIDPI_WALLPAPER
+  if (argc == 3 && (!strcmp(argv[1], "--wallpaper") || !strcmp(argv[1], "--wallpaper-remove"))) {
+    extern int wallpaper_main(int, char **);
+    return wallpaper_main(argc, argv);
+  }
+#endif
   if (argc == 2 && strcmp(argv[1], "--inspect") == 0) {
     const char *names[] = {"waiting", "unsupported", "extended", "mirrored"};
     Snapshot s = readDisplays();

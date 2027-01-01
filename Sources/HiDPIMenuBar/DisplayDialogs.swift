@@ -2,8 +2,8 @@ import AppKit
 import HiDPICore
 
 extension NSAlert {
-  /// Position after AppKit has sized the text and buttons. The invisible
-  /// built-in display must not receive a dialog intended for the external one.
+  /// 由 AppKit 排好文字和按钮后，再将对话框移到目标外屏。
+  /// 找不到原屏幕时保留系统默认位置，执行操作前由调用方重新核对。
   @MainActor func present(on display: DisplayIdentity?) -> NSApplication.ModalResponse {
     window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     layout()
@@ -13,11 +13,12 @@ extension NSAlert {
   }
 }
 
-/// Work only with the menu's snapshot while typing. The caller rechecks
-/// the live display and mode list before starting any operation.
+/// 输入期间只查询打开对话框时的档位，避免每次按键都访问显示驱动。
+/// 交回尺寸后，主程序会重新判断该尺寸可以直接预览还是需要补建。
 @MainActor final class CustomResolutionPrompt: NSObject, NSTextFieldDelegate {
+  private static let width: CGFloat = 232
   let alert = NSAlert()
-  let input = NSTextField(frame: NSRect(x: 0, y: 22, width: 232, height: 24))
+  let input = NSTextField(frame: NSRect(x: 0, y: 22, width: CustomResolutionPrompt.width, height: 24))
   let hint = NSTextField(labelWithString: "")
   private let catalog: DisplayCatalog
   private let canAdd: Bool
@@ -28,52 +29,52 @@ extension NSAlert {
     super.init()
     alert.alertStyle = .informational
     alert.messageText = "自定义 HiDPI"
-    alert.informativeText = "输入桌面分辨率，例如 2240×1260。"
+    alert.informativeText = canAdd ? "输入桌面分辨率，例如 2240×1260。" : "请输入系统已有的 HiDPI 分辨率。"
+    input.bezelStyle = .roundedBezel
+    input.cell?.usesSingleLineMode = true
     input.alignment = .center
     input.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-    input.setAccessibilityLabel("桌面分辨率，宽乘高")
+    input.setAccessibilityLabel("桌面分辨率，宽乘以高")
     input.placeholderString = "宽 × 高"
     input.stringValue = catalog.current.size.description
     input.delegate = self
     hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-    hint.frame = NSRect(x: 0, y: 0, width: 232, height: 17)
+    hint.frame = NSRect(x: 0, y: 0, width: Self.width, height: 17)
     hint.alignment = .center
-    let form = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: 46))
+    let form = NSView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 46))
     form.addSubview(input)
     form.addSubview(hint)
     alert.accessoryView = form
-    alert.addButton(withTitle: "继续")
+    alert.addButton(withTitle: "继续").keyEquivalent = "\r"
     alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
     alert.window.initialFirstResponder = input
     refresh()
   }
 
-  private var size: DesktopSize? {
-    let fields = input.stringValue.components(separatedBy: CharacterSet(charactersIn: "xX×*＊ｘＸ"))
-    guard fields.count == 2,
-          let w = Int(fields[0].trimmingCharacters(in: .whitespacesAndNewlines)),
-          let h = Int(fields[1].trimmingCharacters(in: .whitespacesAndNewlines)),
-          (1...Int(UInt32.max / 2)).contains(w), (1...Int(UInt32.max / 2)).contains(h) else { return nil }
-    return DesktopSize(w, h)
-  }
+  private var size: DesktopSize? { DesktopSize(input.stringValue) }
 
   func controlTextDidChange(_ notification: Notification) { refresh() }
 
   func refresh() {
-    func show(_ text: String, enabled: Bool = false) {
+    func show(_ text: String, action: String? = nil) {
       hint.stringValue = text
       hint.textColor = .secondaryLabelColor
       input.setAccessibilityHelp(text)
-      alert.buttons[0].isEnabled = enabled
+      let next = alert.buttons[0]
+      next.title = action ?? "继续"
+      next.isEnabled = action != nil
+      next.setAccessibilityHelp(text)
     }
     guard let size else { return show("请按“宽 × 高”输入两个正整数") }
+    // 系统已有的档位可直接预览，不受新建档位的尺寸限制。
     if let mode = catalog.quickMode(size), mode.hiDPI {
-      if mode.sameRendering(as: catalog.current) { return show("当前已使用此 HiDPI 档位") }
-      return show("渲染 \(mode.pixels) · 预览 15 秒", enabled: true)
+      if mode.sameRendering(as: catalog.current) { return show("当前已使用此 HiDPI 模式") }
+      return show("渲染 \(mode.pixels) · 预览 \(DisplayTiming.confirmationSeconds) 秒", action: "预览")
     }
-    guard canAdd else { return show("此显示器没有该 HiDPI 档位") }
-    guard AirProfile.canRequest(size) else { return show("可补建范围为 640–2560 × 360–1440") }
-    show("渲染 \(size.doubled) · 需补建档位", enabled: true)
+    guard canAdd else { return show("此显示器没有对应的 HiDPI 模式") }
+    guard AirProfile.canRequest(size) else { return show("补建范围为宽 640–2560，高 360–1440") }
+    // 下一步会核对已安装的配置并显示选项，当前按钮不直接写入。
+    show("渲染 \(size.doubled) · 需补建或激活", action: "继续…")
   }
 
   func run() -> DesktopSize? {

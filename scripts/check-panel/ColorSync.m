@@ -104,6 +104,7 @@ int main(void) {
     assert(!hd_display_profile_verified("/does-not-exist.icc"));
     assert(!hd_display_profile_verified("/dev/null"));
     assert(verifications == 0 && calls == 0);
+    int (^ready)(void) = ^int{ return 1; };
     for (NSString *profile in @[sRGB, p3]) {
       expected = profile;
       int previous = verifications, writes = calls;
@@ -113,16 +114,22 @@ int main(void) {
       assert(verifications == previous + 1 && calls == writes);
       // Model a file that fails full validation after the picker accepted it.
       rejectProfile = true;
-      assert(hd_apply_color_profile(display, profile.UTF8String) == -5);
+      assert(hd_apply_color_profile(display, profile.UTF8String, ready) == -5);
       assert(verifications == previous + 2 && calls == writes);
       rejectProfile = false;
-      assert(hd_apply_color_profile(display, profile.UTF8String) == 0);
-      assert(verifications == previous + 3 && calls == writes + 1);
+      // The last guard must run *after* full verification, including when a
+      // different main screen or an external selection cancels the write.
+      int (^changed)(void) = ^int{ assert(verifications == previous + 3); return 0; };
+      assert(hd_apply_color_profile(display, profile.UTF8String, changed) == -6);
+      assert(calls == writes);
+      assert(hd_apply_color_profile(display, profile.UTF8String, ready) == 0);
+      assert(verifications == previous + 4 && calls == writes + 1);
     }
     expected = nil;
-    assert(hd_apply_color_profile(display, NULL) == 0);
-    assert(hd_apply_color_profile(display, "/dev/null") == -5);
-    assert(hd_apply_color_profile(display, "/does-not-exist.icc") == -5);
+    assert(hd_apply_color_profile(display, NULL, ^int{ return 0; }) == -6);
+    assert(hd_apply_color_profile(display, NULL, ready) == 0);
+    assert(hd_apply_color_profile(display, "/dev/null", ready) == -5);
+    assert(hd_apply_color_profile(display, "/does-not-exist.icc", ready) == -5);
     assert(calls == 3);
     puts("ColorSync OK: HD/SD, missing records, custom only, sRGB, P3, reset, revalidation (mock writes)");
   }

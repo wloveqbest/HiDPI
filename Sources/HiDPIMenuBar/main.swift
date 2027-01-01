@@ -9,7 +9,7 @@ private let usage = """
 用法  hidpi [--preserve-current]
       hidpi --version | --help
       hidpi --inspect-menu | --inspect-activation | --inspect-helper
-      hidpi (--render-panel | --render-defaults) (light | dark) 输出文件.png
+      hidpi (--render-panel | --render-more | --render-defaults) (light | dark) 输出文件.png
 查询显示器请使用 hidpi-cli。
 """
 
@@ -31,7 +31,7 @@ MainActor.assumeIsolated {
     guard args.count == 1 else { invalidArguments() }
     print(usage)
     exit(0)
-  case "--render-panel", "--render-defaults":
+  case "--render-panel", "--render-more", "--render-defaults":
     guard args.count == 3, ["light", "dark"].contains(args[1]),
           !args[2].isEmpty, !args[2].hasPrefix("--") else { invalidArguments() }
     _ = NSApplication.shared
@@ -41,6 +41,8 @@ MainActor.assumeIsolated {
       let url = URL(fileURLWithPath: args[2])
       if args[0] == "--render-defaults" {
         try app.renderEditor(dark: dark, to: url)
+      } else if args[0] == "--render-more" {
+        try app.renderMore(dark: dark, to: url)
       } else { try app.renderPanel(dark: dark, to: url) }
       exit(0)
     } catch {

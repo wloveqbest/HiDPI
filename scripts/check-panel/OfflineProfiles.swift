@@ -18,6 +18,6 @@ public func hd_read_color_profile(_ id: UInt32, _ factory: inout UnsafeMutablePo
   return 0
 }
 
-public func hd_apply_color_profile(_ id: UInt32, _ path: String?) -> Int32 {
+public func hd_apply_color_profile(_ id: UInt32, _ path: String?, _ ready: () -> Int32) -> Int32 {
   fatalError("Unexpected ColorSync write from the offline panel")
 }

@@ -1,8 +1,7 @@
 #if os(macOS)
 import AppKit
 
-// Keep the AppKit import (which re-exports CoreGraphics) out of the mode
-// catalog so the offline AppKit checks can use an isolated display fixture.
+// AppKit 会同时导入 CoreGraphics。将窗口定位与档位查询分开，便于离线测试使用模拟显示器。
 extension DisplayIdentity {
   @MainActor public func center(_ window: NSWindow) {
     guard let output = NSScreen.screens.first(where: {
